@@ -1,0 +1,9 @@
+[target.'cfg(not(target_family = "wasm"))']
+# - static addresses: the JIT embeds the address of the `vm` structure in 32 bits.
+# - tail-dup: gives every interpreter handler its own dispatch jump, like C's computed goto.
+#   LLVM refuses by default for blocks with this many successors. Without it, -Xint is up to 80% slower.
+rustflags = ["-C", "relocation-model=static", "-C", "llvm-args=-tail-dup-pred-size=1000 -tail-dup-succ-size=1000"]
+
+# Exports are listed in src/web.rs and src/jit_wasm.rs. The JIT adds its functions to the table.
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-args=--export-table --growable-table -z stack-size=1048576 --export=vm_alloc --export=vm_start --export=vm_step --export=vm_jit --export=vm_trace --export=vm_gcs --export=jslow --export=jmiss --export=jtick"]

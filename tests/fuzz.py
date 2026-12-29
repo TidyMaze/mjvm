@@ -65,7 +65,7 @@ def prog(name):
 os.makedirs('out/f',exist_ok=True); env=dict(os.environ,JAVA_TOOL_OPTIONS='',_JAVA_OPTIONS=''); ns=[]
 for i in range(cnt):
     n=f'F{seed}_{i}'; open(f'out/f/{n}.java','w').write(prog(n)); ns.append(n)
-good=[]
+BIN=os.environ.get('MJVM','out/mjvm'); good=[]
 for i in range(0,cnt,25):
     b=ns[i:i+25]; r=subprocess.run(['javac','-nowarn','-Xmaxerrs','5','-d','out/f']+[f'out/f/{n}.java' for n in b],env=env,capture_output=True,text=True)
     if r.returncode:
@@ -82,7 +82,7 @@ for n in good:
     def run(c):
         try: r=subprocess.run(c+['-cp','out/f',n],env=env,capture_output=True,text=True,timeout=30); return r.stdout+(f'crash {r.returncode} {r.stderr[-300:]}' if r.returncode<0 else '')
         except subprocess.TimeoutExpired: return 'TIMEOUT'
-    a,b,c=run(['java','-XX:TieredStopAtLevel=1']),run(['out/mjvm']),run(['out/mjvm','-Xint'])
+    a,b,c=run(['java','-XX:TieredStopAtLevel=1']),run([BIN]),run([BIN,'-Xint'])
     if web:
         archive(n); r=subprocess.run(['node','web/node.js',f'out/f/{n}.bin',n],env=dict(env,DEBUG='1'),capture_output=True,text=True,timeout=60)
         if r.stdout!=a or '[jit]' in r.stderr: ko+=1; print('WASM',n,r.stderr[-300:])
