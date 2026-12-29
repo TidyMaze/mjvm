@@ -13,7 +13,7 @@ out/lib.c: $(LIB) $(HTTP) tools/Pack.java
 	@javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --add-modules jdk.httpserver --patch-module java.base=out/lib --patch-module jdk.httpserver=lib-http -d out/lib $(HTTP)
 	java tools/Pack.java out/lib $@
 out/mjvm.wasm: src/*.c src/jvm.h out/lib.c
-	python3 -m ziglang cc -target wasm32-wasi -mexec-model=reactor -O3 -s -fwrapv -fno-strict-aliasing -Wl,--export=vm_alloc,--export=vm_start,--export=vm_step,--export=vm_gcs,--stack,1048576 src/*.c out/lib.c -o $@
+	python3 -m ziglang cc -target wasm32-wasi -mexec-model=reactor -O3 -s -fwrapv -fno-strict-aliasing -Wl,--export=vm_alloc,--export=vm_start,--export=vm_step,--export=vm_gcs,--export-table,--growable-table,--stack,1048576 src/*.c out/lib.c -o $@
 wasm: out/mjvm.wasm
 test: out/mjvm
 	tests/run.sh out/mjvm && tests/run.sh out/mjvm -Xint

@@ -5,7 +5,8 @@
 #include "jvm.h"
 #ifndef JIT
 int jit_init(void) { return 0; } int jit_compile(Method *m) { m->nojit = 1; return 0; }
-#else
+#elif defined(JIT_X64)
+#include "ir.h"
 #include <sys/mman.h>
 enum { AX, CX, DX, BX, SP, BP, SI, DI, R8, R9, R10, R11, R12, R13, R14, R15 };   // rbx = cadre, r14 = budget, r15 = &vm
 static const u8 GP[] = { SI, DI, R8, R9, R10, R11, BP, R12, R13 };
@@ -29,9 +30,7 @@ static u8 *jcc32(int c) { if (c < 0) b1(0xE9); else { b1(0x0F); b1(0x80 | c); } 
 // ---- État de compilation
 typedef unsigned __int128 S; enum { NC = 128 };                                   // ensemble de registres virtuels candidats
 static inline int sctz(S s) { return (u64)s ? __builtin_ctzll((u64)s) : 64 + __builtin_ctzll((u64)(s >> 64)); }
-typedef struct { Method *m; int base, vb, up; Ins *at; } Ctx; static Ctx cx[256]; static int ncx; // méthode intégrée, son cadre, l'appelant et l'appel
-static Method *M; static Ins *I, **org; static u8 *ctx, rfp[4096]; static u16 home[4096]; static int nv; // home : case mémoire d'un registre virtuel ; des corps voisins partagent la même
-static int N, cap, nc, cidx[4096], cv[NC], *map0; static i8 rg[NC]; static S *lin, *lout, written, nn, alwaysnn; static u8 **lab, *hdr, *lead, *isext;
+static int nc, cidx[4096], cv[NC]; static i8 rg[NC]; static S *lin, *lout, written, nn, alwaysnn; static u8 **lab, *hdr, *lead, *isext;
 typedef struct { u8 *at; int to, kind; } Fix; static Fix *fx; static int nfx, cfx; // kind 0 : cible ; 1 : sortie avec sauvegarde ; 2 : sortie nue ; 3 : table absolue
 static void fix(u8 *at, int to, int kind) { if (nfx == cfx) fx = realloc(fx, (cfx = cfx ? cfx * 2 : 256) * sizeof *fx); fx[nfx++] = (Fix){ at, to, kind }; }
 static void jto(int c, int t) { fix(jcc32(c), t, 0); }
@@ -39,8 +38,6 @@ static void jexit(int c, int i) { fix(jcc32(c), i, 1); }
 #define FP(v) (rfp[v])
 #define BIT(v) (cidx[v] >= 0 ? (S)1 << cidx[v] : 0)
 static int loc(int v) { return cidx[v] >= 0 ? rg[cidx[v]] : -1; }
-static int ud(Ins *i, int *def, u16 *u) { const char *f = opfmt[i->op]; int n = 0; *def = -1; if (f[0] == 'd' && i->a != NOREG) *def = i->a; if (f[0] == 'u') u[n++] = i->a; if (f[1] == 'u') u[n++] = i->b; if (f[2] == 'u') u[n++] = i->c;
-  if (HASARGS(i->op)) { u16 *a = (u16 *)(i + 1); for (int k = 0; k < i->b; k++) u[n++] = a[k]; } if ((i->op == SYNCIN || i->op == SYNCOUT) && !(M->flags & ACC_STATIC)) u[n++] = 0; return n; }
 static void rv(int w, int pfx, int op, int r, int v) { int l = loc(v); if (l >= 0) rr(w, pfx, op, r, l); else rm(w, pfx, op, r, BX, home[v] * 8); }  // op r, v
 static void ld(int w, int r, int v) { if (loc(v) != r) rv(w, 0, 0x8B, r, v); }
 static int in(int w, int v, int s) { int l = loc(v); if (l >= 0) return l; ld(w, s, v); return s; }
@@ -159,40 +156,8 @@ static void emit1(Ins *i, int idx) {
 void *jit_addr(Method *m, u32 off) { (void)m; return base + off; }
 int jit_enter(void *code, Val *R) { return ((int (*)(void *, Val *, VM *))base)(code, R, &vm); }
 
-// ---- Intégration des petites méthodes : I[] = copie du code avec registres décalés
-static int node(Ins x, Ins *o, int c) { if (N == cap) { cap = cap ? cap * 2 : 512; I = realloc(I, cap * sizeof *I); org = realloc(org, cap * sizeof *org); ctx = realloc(ctx, cap); } I[N] = x; org[N] = o; ctx[N] = c; return N++; }
-static int budget_;
-static Method *candidate(Ins *x, int c, int e) {            // cible à intégrer, ou NULL
-  Method *t = 0; if (x->op == INVS || x->op == INVSP) t = x->m; else if (x->op == INVI) { ICall *ic = x->p; if (ic->n <= 3) t = ic->e[e].m; } else if (x->op == INVV && !x->m->over && !(x->m->flags & ACC_ABSTRACT)) t = x->m;
-  if (!t || !t->ins || t->nex || t->hot < 30 || t->isclinit || (t->flags & ACC_SYNC)) return 0;
-  int d = 0, rec = 0; for (int k = c; ; k = cx[k].up) { rec += cx[k].m == t; if (!k) break; d++; }
-  int z = t->nins; if (z > (d == 0 ? 60 : 36) || d > 7 || rec > 2 || (rec && z > 24) || z > budget_ || ncx > 250 || cx[c].base + cx[c].m->nregs + FHS + t->nregs > 900 || nv + t->nregs > 4000) return 0;
-  budget_ -= z; return t; }
-static void vregs(int k) { Ctx *q = &cx[k]; for (int v = 0; v < q->m->nregs; v++) { rfp[nv] = q->m->rfp[v]; home[nv++] = q->base + v; } }
-static void expand(int c, int dst) {
-  Method *m = cx[c].m; int b = cx[c].vb, n = m->nins; int *mp = malloc((n + 1) * sizeof(int)); int s0 = N, *fix_ = malloc((n + 1) * 3 * sizeof(int)), nf = 0; 
-  for (int i = 0; i < n; i++) { Ins x = m->ins[i], *o = &m->ins[i]; mp[i] = N; const char *f = opfmt[x.op]; if (f[0] != '-' && x.a != NOREG) x.a += b; if (f[1] != '-') x.b += b; if (f[2] != '-') x.c += b;
-    if (HASARGS(x.op)) { u16 *a = (u16 *)(o + 1); Method *t = candidate(&x, c, 0);
-      if (t) { int g = -1, js[4], nj = 0;            // interface : jusqu'à 3 corps, chacun derrière sa garde
-        for (int e = 0; t; t = x.op == INVI && ++e < 3 ? candidate(&x, c, e) : 0) {
-          if (g >= 0) { I[g].b = N - g; g = -1; }
-          if (x.op == INVSP) node((Ins){ GCHK, a[0] + b }, o, c); else if (x.op != INVS) { Ins q = { x.op == INVI ? GUARD : GUARDV, a[0] + b }; q.p = x.op == INVI ? (void *)((ICall *)x.p)->e[e].k : (void *)x.m; g = node(q, o, c); }
-          int k = ncx++; cx[k] = (Ctx){ t, cx[c].base + m->nregs + FHS, nv, c, o }; vregs(k);
-          const char *p = t->desc + 1; char ty; int s = 0; if (!(t->flags & ACC_STATIC)) { node((Ins){ MOV, cx[k].vb, a[0] + b }, o, c); s = 1; } while (*p != ')') { p = dtype(p, &ty); node((Ins){ MOV, cx[k].vb + s, a[s] + b }, o, c); s += ty == 'J' || ty == 'D' ? 2 : 1; }
-          expand(k, x.a); if (g >= 0) js[nj++] = node((Ins){ JMP }, o, c); }
-        if (g >= 0) { I[g].b = N - g; node(x, o, c); for (int e = 1; e <= x.c; e++) { Ins y = o[e]; u16 *r = (u16 *)&y; for (int q = 0; q < 8 && (e - 1) * 8 + q < x.b; q++) r[q] += b; node(y, o + e, c); } while (nj--) I[js[nj]].t = N - js[nj]; }
-        for (int e = 1; e <= x.c; e++) mp[i + e] = N; i += x.c; continue; }
-      node(x, o, c); for (int e = 1; e <= x.c; e++) { mp[i + e] = N; Ins y = o[e]; u16 *r = (u16 *)&y; for (int q = 0; q < 8 && (e - 1) * 8 + q < x.b; q++) r[q] += b; node(y, o + e, c); } i += x.c; continue; }
-    if (c && (x.op == RET || x.op == RETV)) { if (x.op == RETV && dst != NOREG) node((Ins){ MOV, dst, x.a }, o, c); fix_[nf++] = node((Ins){ JMP }, o, c); continue; }
-    if (x.op == TSWITCH || x.op == LSWITCH) { Switch *s = x.p; int z = sizeof *s + 4 * s->n * (1 + (x.op == LSWITCH)); Switch *q = xalloc(z); memcpy(q, s, z); x.p = q; x.b = i & 0xFFFF; x.c = i >> 16; }
-    node(x, o, c); }
-  mp[n] = N; for (int k = 0; k < nf; k++) I[fix_[k]].t = N - fix_[k];
-  for (int j = s0; j < N; j++) { if (ctx[j] != c) continue; Ins *x = &I[j]; int i = org[j] - m->ins; if (HASARGS(x->op)) { j += x->c; continue; } if (org[j]->op != x->op) continue;
-    if (x->op >= IJEQ && x->op <= JMP) x->t = mp[i + org[j]->t] - j; else if (x->op == TSWITCH || x->op == LSWITCH) { Switch *s = x->p; s->def = mp[i + s->def] - j; for (u32 k = 0; k < s->n; k++) { i32 *t = &s->t[x->op == TSWITCH ? k : 2 * k + 1]; *t = mp[i + *t] - j; } } }
-  free(fix_); if (c) free(mp); else map0 = mp; }
-
 int jit_compile(Method *m) {
-  M = m; m->exits = 0; N = 0; if (m->jmap) { m->hot = 401; if (m->gen < 16) m->gen++; } // attente doublée à chaque recompilation
+  M = m; m->exits = 0; N = 0; if (m->jmap) { m->hot = HOT + 1; if (m->gen < 16) m->gen++; } // attente doublée à chaque recompilation
   if (!m->nojit && !m->isclinit && m->nins <= 6000 && m->nregs <= 900) { cx[0] = (Ctx){ m }; nv = 0; vregs(0); ncx = 1; budget_ = 700; free(map0); map0 = 0; expand(0, NOREG); }
   if (!N || end - p < N * 260 + 65536) { m->nojit = 1; m->jmap = 0; m->jcode = jstub_enter; return 0; }
   u8 *start = p; lin = xalloc((N + 1) * sizeof(S)); lout = xalloc((N + 1) * sizeof(S)); lab = xalloc((N + 1) * sizeof *lab); hdr = xalloc(N + 1); lead = xalloc(N + 1); isext = xalloc(N + 1); nfx = 0;

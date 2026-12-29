@@ -13,7 +13,7 @@ i64 now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return
 
 // Plus court décimal qui redonne le même nombre, au format Java
 static int digits(double d, int isf, char *dg, int *ex) { // chiffres significatifs et exposant décimal, d > 0
-  char b[40]; int lo = isf ? 6 : 15, hi = isf ? 9 : 17;
+  char b[40]; int lo = isf ? d < 1.2e-38 ? 2 : 6 : d < 2.3e-308 ? 2 : 15, hi = isf ? 9 : 17; // sous-normaux : moins de chiffres suffisent
   for (int p = lo; p <= hi; p++) { snprintf(b, sizeof b, "%.*e", p - 1, d); if (isf ? strtof(b, 0) == (float)d : strtod(b, 0) == d) break; }
   int n = 0; char *q = b; for (; *q != 'e'; q++) if (*q != '.') dg[n++] = *q; *ex = atoi(q + 1); while (n > 1 && dg[n - 1] == '0') n--; dg[n] = 0; return n; }
 int fmt_double(char *o, double d, int isf) {

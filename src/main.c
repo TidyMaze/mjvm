@@ -3,8 +3,10 @@ extern const u8 libdata[]; extern const u32 libsize;
 #ifdef __wasm__
 #define EXP(n) __attribute__((export_name(#n)))
 EXP(vm_alloc) void *vm_alloc(u32 n) { return malloc(n); }
-EXP(vm_start) int vm_start(const u8 *ar, u32 n, const char *cls) { heap_init(192ull << 20); add_archive(ar, n); add_archive(libdata, libsize); int r = vm_boot(cls, 0, 0); out_flush(); return r; }
+EXP(vm_start) int vm_start(const u8 *ar, u32 n, const char *cls) { heap_init(192ull << 20); vm.jit++; add_archive(ar, n); add_archive(libdata, libsize); int r = vm_boot(cls, 0, 0); out_flush(); return r; }
 EXP(vm_step) int vm_step(int ms) { int r = vm_run(ms); out_flush(); return r; }
+EXP(vm_nojit) void vm_nojit(void) { vm.jit = -1; }
+EXP(vm_trace) void vm_trace(void) { vm.trace = 1; }
 EXP(vm_gcs) int vm_gcs(void) { return vm.gcs; }
 int main(void) { return 0; }
 #else

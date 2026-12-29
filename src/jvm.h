@@ -16,6 +16,14 @@ typedef Val (*Native)(Val *);
 #define UNLIKELY(x) __builtin_expect(!!(x),0)
 #if defined(__x86_64__) && defined(__linux__) && !defined(NOJIT)
 #define JIT 1
+#define JIT_X64 1
+#define HOT 400                                    // appels + tours de boucle avant compilation
+#elif defined(__wasm__) && !defined(NOJIT)
+#define JIT 1
+#define JIT_WASM 1
+#define HOT 1500                                   // un module WASM par méthode : compiler coûte plus cher
+#else
+#define HOT 400
 #endif
 
 // ---- Objets : en-tête 16 o en 64 bits. Champs dès l'offset HDR (réutilise len).
@@ -105,7 +113,7 @@ struct Thread { Thread *next; Obj *obj, *exc, *wobj; Val *stack, *limit, *R; u32
 #define NSC 64
 typedef struct { u8 *cur, *end, *bend; } Run;
 typedef struct {                                    // r15 dans le code JIT
-  Val *limit, *R; Ins *pc; Val ret; void *sp, *jsp; i32 budget; u32 epoch;
+  Val *limit, *R; Ins *pc; Val ret; void *sp, *jsp; int depth; i32 budget; u32 epoch;
   Run run[NSC]; Obj *exc; Method *outer; Thread *cur, *threads; u8 resched;
   u64 gcbytes, gclimit; int gcs; u32 nthreads; int jit, trace;
   Class *Object, *String, *ClassC, *Thread_, *Throwable; u32 oval, omsg, otrace, otptr, ocptr;

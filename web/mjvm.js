@@ -9,11 +9,14 @@ async function mjvm(bytes) {
       proc_exit(c) { throw new Exit(c); },
       fd_write(fd, iov, n, ret) { let t = 0; for (let i = 0; i < n; i++) { const p = v().getUint32(iov + 8 * i, true), l = v().getUint32(iov + 8 * i + 4, true); cb.err(te.decode(new Uint8Array(mem.buffer, p, l), { stream: true })); t += l; } v().setUint32(ret, t, true); return 0; },
     }, { get: (o, k) => o[k] || (() => 8) });
-    const env = { out(fd, p, n) { const s = (fd === 1 ? td : te).decode(new Uint8Array(mem.buffer, p, n), { stream: true }); (fd === 1 ? cb.out : cb.err)(s); } };
-    (async () => {
-      let ex, code = 0;
+    const env = { jit(p, n) { // module d'une méthode : on l'instancie et on range sa fonction dans la table de la VM
+      if (run.max !== undefined && run.compiled >= run.max) return 0; try { const i = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(mem.buffer, p, n)), { e: { m: ex.memory, t: ex.__indirect_function_table, s: ex.jslow, i: ex.jmiss, k: ex.jtick } }), t = ex.__indirect_function_table, k = t.grow(1); t.set(k, i.exports.f); run.compiled++; return k; }
+      catch (e) { if (run.debug) cb.err('[jit] ' + e + '\n'); return 0; } },
+      out(fd, p, n) { const s = (fd === 1 ? td : te).decode(new Uint8Array(mem.buffer, p, n), { stream: true }); (fd === 1 ? cb.out : cb.err)(s); } };
+    let ex; (async () => {
+      let code = 0; run.compiled = 0;
       try {
-        ex = (await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: wasi, env })).exports; mem = ex.memory; ex._initialize();
+        ex = (await WebAssembly.instantiate(mod, { wasi_snapshot_preview1: wasi, env })).exports; mem = ex.memory; ex._initialize(); if (cb.nojit) ex.vm_nojit(); if (cb.trace) ex.vm_trace();
         const a = ex.vm_alloc(archive.length); new Uint8Array(mem.buffer, a, archive.length).set(archive);
         const n = new TextEncoder().encode(cls + '\0'), c = ex.vm_alloc(n.length); new Uint8Array(mem.buffer, c, n.length).set(n);
         if (ex.vm_start(a, archive.length, c)) return cb.done(1, ex);

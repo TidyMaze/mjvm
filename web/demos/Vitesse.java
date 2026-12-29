@@ -17,7 +17,7 @@ public class Vitesse {
 
     static int table() {
         var m = new HashMap<Integer, Integer>();
-        for (int i = 0; i < 500_000; i++) m.merge(i % 1000, 1, Integer::sum);
+        for (int i = 0; i < 3_000_000; i++) m.merge(i % 1000, 1, Integer::sum);
         return m.get(7);
     }
 
@@ -30,8 +30,8 @@ public class Vitesse {
     }
 
     public static void main(String[] args) {
-        mesure("fib(30)", () -> fib(30));
-        mesure("premiers < 2 000 000", () -> premiers(2_000_000));
-        mesure("500 000 HashMap.merge", Vitesse::table);
+        mesure("fib(34)", () -> fib(34));
+        mesure("premiers < 5 000 000", () -> premiers(5_000_000));
+        mesure("3 M de HashMap.merge", Vitesse::table);
     }
 }

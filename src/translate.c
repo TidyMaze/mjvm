@@ -13,12 +13,12 @@ static int tmp(int idx, char t, int except) {         // registre temporaire lib
   int b = FPT(t) ? Tf : Tg; if (idx < MS + 2 && !used(b + idx, except)) return b + idx;
   for (int i = MS + 1;; i--) if (!used(b + i, except)) return b + i; }
 static void rename_(int r, char t) {                  // libère le registre r encore référencé par la pile
-  if (!used(r, -1)) return; int q = tmp(MS + 1, t, -1); emit(MOV, q, r, 0); for (int i = 0; i < sp; i++) if (!st[i].k && st[i].r == r) st[i].r = q; }
-static void mat(int i) { if (st[i].k) { int r = tmp(i, st[i].t, i); emit(LDC, r, 0, 0)->u = st[i].c.u; st[i].k = 0; st[i].r = r; } }
+  if (!used(r, -1)) return; int q = tmp(MS + 1, t, -1); emit(MOV, q, r, t); for (int i = 0; i < sp; i++) if (!st[i].k && st[i].r == r) st[i].r = q; }
+static void mat(int i) { if (st[i].k) { int r = tmp(i, st[i].t, i); emit(LDC, r, 0, st[i].t)->u = st[i].c.u; st[i].k = 0; st[i].r = r; } }
 static void flush(int cnt) {                          // met les cnt premières entrées en place canonique
   for (int i = 0; i < cnt; i++) { int r = (FPT(st[i].t) ? Tf : Tg) + i; if (!st[i].k && st[i].r == r) continue;
     E s = st[i]; rename_(r, s.t);
-    if (s.k) emit(LDC, r, 0, 0)->u = s.c.u; else emit(MOV, r, s.r, 0); st[i].k = 0; st[i].r = r; } }
+    if (s.k) emit(LDC, r, 0, s.t)->u = s.c.u; else emit(MOV, r, s.r, s.t); st[i].k = 0; st[i].r = r; } }
 static void push(char t, int r) { st[sp++] = (E){ t, 0, r }; }
 static void pushc(char t, Val c) { st[sp++] = (E){ t, 1, 0, c }; }
 static Ins *def(int op, char t, int b, int c) { int r = tmp(sp, t, -1); lastdef = n; Ins *i = emit(op, r, b, c); push(t, r); return i; }
@@ -27,7 +27,7 @@ static void store(int l, char t) {
   int r = lreg(l, t); sp--; E e = st[sp];
   if (used(r, -1)) { sp++; rename_(r, t); sp--; e = st[sp]; }
   else if (!e.k && lastdef >= 0 && lastdef + 1 + (HASARGS(out[lastdef].op) ? out[lastdef].c : 0) == n && out[lastdef].a == e.r && e.r >= (FPT(t) ? Tf : Tg) && !used(e.r, -1)) { out[lastdef].a = r; lastdef = -1; return; }
-  if (e.k) emit(LDC, r, 0, 0)->u = e.c.u; else if (e.r != r) emit(MOV, r, e.r, 0); lastdef = -1; }
+  if (e.k) emit(LDC, r, 0, t)->u = e.c.u; else if (e.r != r) emit(MOV, r, e.r, t); lastdef = -1; }
 static void bin(int op, char t, int immop, int comm) { // op binaire, variante immédiate si constante à droite
   if (comm && st[sp - 2].k && !st[sp - 1].k) { E x = st[sp - 1]; st[sp - 1] = st[sp - 2]; st[sp - 2] = x; }
   if (immop && st[sp - 1].k && !((immop == IDIVI || immop == IREMI || immop == LDIVI || immop == LREMI) && (t == 'J' ? st[sp - 1].c.j == 0 : st[sp - 1].c.i == 0))) {
@@ -125,7 +125,7 @@ void translate(Method *m) {
     case 18: idx = op1; /* fallthrough */
     case 19: case 20: { CP *k = &cp[idx];
       if (k->tag == 3) { v.i = k->i; pushc('I', v); } else if (k->tag == 4) { v.i = k->i; pushc('F', v); } else if (k->tag == 5) { v.j = k->j; pushc('J', v); } else if (k->tag == 6) { v.j = k->j; pushc('D', v); }
-      else if (k->tag == 8) { v.a = intern(newstr(cp[k->x].s)); pushc('A', v); } else def(RCLS, 'A', 0, 0)->i = idx; break; }
+      else if (k->tag == 8) { v.a = intern(newstr(cp[k->x].s)); pushc('A', v); } else def(RCLS, 'A', 0, 'A')->i = idx; break; }
     case 21 ... 25: push(LT[o - 21], lreg(op1, LT[o - 21])); break;
     case 26 ... 45: push(LT[(o - 26) / 4], lreg((o - 26) & 3, LT[(o - 26) / 4])); break;
     case 46 ... 53: { static const u8 S[] = { 3,4,5,6,7,0,1,2 }; static const char T[] = "IJFDAIII"; bin(ALD_B + S[o - 46], T[o - 46], 0, 0); break; }
@@ -175,8 +175,8 @@ void translate(Method *m) {
     case 172 ... 176: mat(sp - 1); if (m->flags & ACC_SYNC) emit(SYNCOUT, 0, 0, 0); emit(RETV, st[--sp].r, 0, 0); live = 0; break;
     case 177: if (m->flags & ACC_SYNC) emit(SYNCOUT, 0, 0, 0); emit(m->isclinit ? CLDONE : RET, 0, 0, 0); live = 0; break;
     case 178 ... 181: { const char *d = cp[cp[cp[idx].y].y].s; char t; dtype(d, &t); t = vt(t);
-      if (o == 178) def(RGETS, t, 0, 0)->i = idx; else if (o == 180) { mat(sp - 1); int b = st[--sp].r; def(RGETF, t, b, 0)->i = idx; }
-      else if (o == 179) { mat(sp - 1); emit(RPUTS, st[--sp].r, 0, 0)->i = idx; } else { mat(sp - 1); mat(sp - 2); sp -= 2; emit(RPUTF, st[sp + 1].r, st[sp].r, 0)->i = idx; } break; }
+      if (o == 178) def(RGETS, t, 0, t)->i = idx; else if (o == 180) { mat(sp - 1); int b = st[--sp].r; def(RGETF, t, b, 0)->i = idx; }
+      else if (o == 179) { mat(sp - 1); emit(RPUTS, st[--sp].r, 0, t)->i = idx; } else { mat(sp - 1); mat(sp - 2); sp -= 2; emit(RPUTF, st[sp + 1].r, st[sp].r, 0)->i = idx; } break; }
     case 182 ... 185: { const char *d = cp[cp[cp[idx].y].y].s; char r; int na = ndesc(d, &r) + (o != 184);
       if (o == 184 && !strcmp(cp[cp[cp[idx].y].x].s, "sqrt") && !strcmp(cp[cp[cp[idx].x].x].s, "java/lang/Math")) { un(DSQRT, 'D'); break; }
       int h = invoke(RINV, na, r); out[h].i = idx; out[h].t = o; break; }

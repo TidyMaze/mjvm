@@ -10,7 +10,6 @@ OPS(X)
 #undef X
 };
 #define SLICE 200000
-#define HOT 400
 u8 *jstub_enter, *jstub_native;
 static inline i32 d2i(double d) { return d != d ? 0 : d >= 2147483647.0 ? 2147483647 : d <= -2147483648.0 ? (-2147483647 - 1) : (i32)d; }
 static inline i64 d2l(double d) { return d != d ? 0 : d >= 9223372036854775807.0 ? INT64_MAX : d <= -9223372036854775808.0 ? INT64_MIN : (i64)d; }
@@ -95,6 +94,8 @@ oom: if (vm.gcbytes > 1 << 20) { vm.gcbytes = ~0ull; return 1; }  // force un GC
 
 // ---- Ordonnanceur
 static i64 slice_end; static int idle_ms;
+int jtick(void) { // JIT WASM, tous les TICK tours : 1 = rendre la main (autre thread, ou fin de tranche)
+  int o = 0; for (Thread *t = vm.threads; t; t = t->next) o |= t != vm.cur && t->state != T_DEAD; vm.budget = SLICE; if (!o && (!slice_end || now_ns() < slice_end)) return 0; vm.budget = 0; return 1; }
 static Thread *pick(void) {
   i64 now = 0, best = INT64_MAX; Thread *s = vm.cur && vm.cur->next ? vm.cur->next : vm.threads, *t = s;
   if (!t) return 0;
@@ -225,7 +226,7 @@ OPS(X)
   OP(INVSC) { FPC(R) = pc; vm.R = R; T = pc->m; INITED(T->cls); T = pc->m; if (T->cls->state == C_DONE) { pc->op = INVS; m->exits++; } goto call; }
   OP(RINDY) { FPC(R) = pc; vm.R = R; CP *cp = m->cls->cp, *id = &cp[pc->i]; u8 *b = m->cls->bsm; for (int i = id->x; i--;) b += 4 + 2 * U2(b + 2);
     Class *k = mklambda(m->cls, cp[cp[id->y].x].s, cp[cp[id->y].y].s, b); if (!k) goto throw_; m->exits++;
-    if (!pc->b) { Obj *o = alloc(k, k->isize); addroot(o); pc->u = 0; pc->p = o; pc->op = LDC; } else { pc->k = k; pc->op = MKLAM; } NEXT; }
+    if (!pc->b) { Obj *o = alloc(k, k->isize); addroot(o); pc->u = 0; pc->p = o; pc->op = LDC; pc->c = 'A'; } else { pc->k = k; pc->op = MKLAM; } NEXT; }
 
   clinit: // T = <clinit> à exécuter, puis on rejoue l'instruction courante
     nR = R + m->nregs + FHS; if (!T->ins) translate(T); if (nR + T->nregs > vm.limit) THROWC("java/lang/StackOverflowError", 0);
@@ -234,14 +235,14 @@ OPS(X)
   backedge:
     if (UNLIKELY(--vm.budget <= 0)) { FPC(R) = pc; vm.cur->R = R; goto resched; }
 #ifdef JIT
-    if (m->jmap) { u32 o = m->jmap[pc - m->ins]; if (o) { je = jit_addr(m, o); goto jit; } }
+    if (m->jmap) { u32 o = m->jmap[pc - m->ins]; if (o) { je = jit_addr(m, o); goto jit; } m->hot++; } // boucle interne sans entrée (WASM) : rapproche la recompilation
     else if (UNLIKELY(++m->hot > HOT) && vm.jit && !m->nojit) { jit_compile(m); }
 #endif
     NEXT;
 #ifdef JIT
   jit:
     if (UNLIKELY(m->exits > 0 && m->hot > HOT + (60u << m->gen)) && !m->nojit) { // recompile une fois les instructions résolues
-      u32 idx = je == (void *)m->jcode ? 0 : pc - m->ins; if (!jit_compile(m)) { m->jcode = jstub_enter; NEXT; } je = idx ? jit_addr(m, m->jmap[idx]) : m->jcode; if (idx && !m->jmap[idx]) NEXT; }
+      u32 idx = pc - m->ins; if (!jit_compile(m)) { m->jcode = jstub_enter; NEXT; } je = idx ? jit_addr(m, m->jmap[idx]) : m->jcode; if (idx && !m->jmap[idx]) NEXT; }
     switch (jit_enter(je, R)) {
     case 0: R = vm.R; pc = vm.pc; m = FM(R); if (vm.outer) { if (pc->op >= RGETF) vm.outer->exits++; vm.outer->hot++; vm.outer = 0; } /* sortie depuis un corps intégré */ if (UNLIKELY(vm.budget <= 0)) { FPC(R) = pc; vm.cur->R = R; goto resched; } m->hot++; NEXT;
     case 1: nR = vm.R; T = FM(nR); R = FPREV(nR); m = FM(R); pc = FPC(R); goto enter;

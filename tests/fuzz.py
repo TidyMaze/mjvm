@@ -72,11 +72,19 @@ for i in range(0,cnt,25):
         for n in b:
             if not subprocess.run(['javac','-nowarn','-d','out/f',f'out/f/{n}.java'],env=env,capture_output=True).returncode: good.append(n)
     else: good+=b
-ko=0
+ko=0; web=os.environ.get('WASM')  # WASM=1 : compare aussi out/mjvm.wasm sous node
+def archive(n):
+    import struct,glob
+    with open(f'out/f/{n}.bin','wb') as o:
+        for f in glob.glob(f'out/f/{n}.class')+glob.glob(f'out/f/{n}$*.class'):
+            c=open(f,'rb').read(); k=os.path.basename(f)[:-6].encode(); o.write(struct.pack('>H',len(k))+k+struct.pack('>II',len(c),len(c))+c)
 for n in good:
     def run(c):
         try: r=subprocess.run(c+['-cp','out/f',n],env=env,capture_output=True,text=True,timeout=30); return r.stdout+(f'crash {r.returncode} {r.stderr[-300:]}' if r.returncode<0 else '')
         except subprocess.TimeoutExpired: return 'TIMEOUT'
     a,b,c=run(['java','-XX:TieredStopAtLevel=1']),run(['out/mjvm']),run(['out/mjvm','-Xint'])
+    if web:
+        archive(n); r=subprocess.run(['node','web/node.js',f'out/f/{n}.bin',n],env=dict(env,DEBUG='1'),capture_output=True,text=True,timeout=60)
+        if r.stdout!=a or '[jit]' in r.stderr: ko+=1; print('WASM',n,r.stderr[-300:])
     if not(a==b==c): ko+=1; print('DIFF',n,'jit' if a==c else 'int+jit' if b==c else 'les deux', [x[-150:] for x in (a,b,c)] if ko<4 else '')
 print(f'{len(good)}/{cnt} programmes compilés, {ko} écarts')
