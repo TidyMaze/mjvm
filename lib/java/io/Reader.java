@@ -1,2 +1,2 @@
 package java.io;
-public abstract class Reader implements Closeable { public abstract int read() throws IOException; public void close() throws IOException {} }
+public abstract class Reader implements Closeable { public int read() throws IOException { char[] c = new char[1]; return read(c, 0, 1) < 0 ? -1 : c[0]; } public int read(char[] c) throws IOException { return read(c, 0, c.length); } public abstract int read(char[] c, int o, int n) throws IOException; public boolean ready() throws IOException { return false; } public abstract void close() throws IOException; }

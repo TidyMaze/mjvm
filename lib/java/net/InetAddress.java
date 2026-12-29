@@ -1,0 +1,2 @@
+package java.net;
+public class InetAddress { final String h; InetAddress(String h) { this.h = h; } public static InetAddress getByName(String h) { return new InetAddress(h == null ? "127.0.0.1" : h); } public static InetAddress getLoopbackAddress() { return new InetAddress("localhost"); } public String getHostName() { return h; } public String getHostAddress() { return h.equals("localhost") ? "127.0.0.1" : h; } public String toString() { return h; } }

@@ -1,0 +1,2 @@
+package java.util.regex;
+public class PatternSyntaxException extends IllegalArgumentException { private final String d, p; private final int i; public PatternSyntaxException(String d, String p, int i) { super(d + (i >= 0 ? " near index " + i : "") + "\n" + p + (i >= 0 ? "\n" + " ".repeat(i) + "^" : "")); this.d = d; this.p = p; this.i = i; } public String getDescription() { return d; } public String getPattern() { return p; } public int getIndex() { return i; } }

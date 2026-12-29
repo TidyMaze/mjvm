@@ -1,0 +1,3 @@
+package java.math;
+public final class MathContext { final int p; final RoundingMode r; public static final MathContext UNLIMITED = new MathContext(0, RoundingMode.HALF_UP), DECIMAL32 = new MathContext(7, RoundingMode.HALF_EVEN), DECIMAL64 = new MathContext(16, RoundingMode.HALF_EVEN), DECIMAL128 = new MathContext(34, RoundingMode.HALF_EVEN);
+  public MathContext(int p) { this(p, RoundingMode.HALF_UP); } public MathContext(int p, RoundingMode r) { if (p < 0) throw new IllegalArgumentException("Digits < 0"); this.p = p; this.r = r; } public int getPrecision() { return p; } public RoundingMode getRoundingMode() { return r; } public String toString() { return "precision=" + p + " roundingMode=" + r; } }

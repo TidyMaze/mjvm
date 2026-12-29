@@ -12,6 +12,8 @@ Requirements: gcc and a JDK 21 (`javac` compiles the bundled library). The WebAs
 Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-verbose:gc`.
 Other targets: `make test`, `make fuzz`, `make bench`, `make wasm`.
 
+A small HTTP server to try: `examples/Serveur.java`.
+
 ## How it works
 
 | File | Role |
@@ -23,7 +25,8 @@ Other targets: `make test`, `make fuzz`, `make bench`, `make wasm`.
 | `src/heap.c` | heap and garbage collector (mark, lazy sweep) |
 | `src/zip.c` | DEFLATE, .jar files, embedded library |
 | `src/native.c` | native methods |
-| `lib/` | java.lang, java.util, streams, java.util.concurrent, java.io |
+| `lib/` | java.lang, java.util (streams, concurrent, regex), java.math, java.io, java.nio.file, java.net |
+| `lib-http/` | com.sun.net.httpserver |
 
 Key idea: Java call frames live on their own stack, never on the C stack.
 The JIT can therefore hand control back to the interpreter at any instruction, and switching threads is just switching a pointer.
@@ -58,7 +61,9 @@ One machine, warm-up included for both JITs: an order of magnitude, not a verdic
 
 - JIT: Linux x86-64 only. Everywhere else, including WebAssembly, only the interpreter runs.
 - Green threads: they take turns on a single core, so there is no parallel computation.
-- Reduced library: no reflection, java.time or networking yet.
+- Reduced library: no reflection, no java.time, no HTTPS or HTTP client. All text is treated as UTF-8.
+- Sockets are IPv4 and polled (about 1 ms of latency when idle). Files and sockets are not available in WebAssembly.
+- Regex: common syntax, backtracking engine; no possessive edge cases or Unicode scripts guaranteed.
 - `TreeMap.headMap/tailMap/subMap` return copies, not views.
 - No bytecode verifier: do not run untrusted .class files.
 
