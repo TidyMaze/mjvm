@@ -1,15 +1,20 @@
-//! When to compile, and how to get in and out of compiled code. The compiler is in `jit_x64`.
+//! When to compile, and how to get in and out of compiled code. The compilers are in
+//! `jit_x64` and `jit_wasm`.
 
 #[cfg(target_arch = "x86_64")]
 use crate::jit_x64 as backend;
+#[cfg(target_family = "wasm")]
+use crate::jit_wasm as backend;
 use crate::op::Op;
 use crate::vm::*;
 
 /// Calls plus loop iterations before a method is compiled.
-const HOT: u32 = 400;
+/// More in WebAssembly, where each method is a module to load.
+const HOT: u32 = if cfg!(target_family = "wasm") { 1500 } else { 400 };
 
+/// Code, and where to start in it for backends that need a number.
 #[derive(Clone, Copy)]
-pub struct Entry(*mut u8);
+pub struct Entry(*mut u8, u32);
 
 /// Why compiled code stopped.
 pub enum Exit {
@@ -26,7 +31,7 @@ pub enum Exit {
 }
 
 /// Elsewhere, everything is interpreted.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(any(target_arch = "x86_64", target_family = "wasm")))]
 mod backend {
     use crate::vm::*;
     pub const EXIT_INTERPRET: i32 = 0;
@@ -34,8 +39,8 @@ mod backend {
     pub const EXIT_RETURNED: i32 = 2;
     pub unsafe fn init() -> bool { false }
     pub unsafe fn compile(_: *mut Method) -> bool { false }
-    pub unsafe fn address(_: u32) -> *mut u8 { std::ptr::null_mut() }
-    pub unsafe fn enter(_: *mut u8, _: *mut Val) -> i32 { EXIT_INTERPRET }
+    pub unsafe fn entry(m: *mut Method, _: u32) -> (*mut u8, u32) { ((*m).jcode, 0) }
+    pub unsafe fn enter(_: *mut u8, _: u32, _: *mut Val) -> i32 { EXIT_INTERPRET }
 }
 
 pub unsafe fn init() { if !backend::init() { vm.jit = 0; } }
@@ -70,13 +75,13 @@ pub unsafe fn stays_cold(m: *mut Method) -> bool {
 /// Counts a call. Returns the compiled code of the method, if any.
 pub unsafe fn on_call(m: *mut Method) -> Option<Entry> {
     let m = &mut *m;
-    if !m.jmap.is_null() || (worth_compiling(m) && compile(m)) { Some(Entry(m.jcode)) } else { None }
+    if !m.jmap.is_null() || (worth_compiling(m) && compile(m)) { Some(Entry(m.jcode, 0)) } else { None }
 }
 /// Compiled code that can take over at `pc`: loop headers and return points.
 pub unsafe fn entry_at(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
     if (*m).jmap.is_null() { return None; }
     let off = *(*m).jmap.add(pc.offset_from((*m).ins) as usize);
-    (off != 0).then(|| Entry(backend::address(off)))
+    (off != 0).then(|| { let (code, start) = backend::entry(m, off); Entry(code, start) })
 }
 /// Counts a loop iteration, and enters compiled code if there is some.
 pub unsafe fn on_backedge(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
@@ -102,9 +107,9 @@ pub unsafe fn run(mut e: Entry, m: *mut Method, r: *mut Val, pc: *mut Ins) -> Ex
     // are resolved, waiting twice as long each time.
     if f.exits > 0 && f.hot > HOT + (60 << f.gen) && f.nojit == 0 {
         if !compile(m) { return Exit::Refused; }
-        match if pc == f.ins { Some(Entry(f.jcode)) } else { entry_at(m, pc) } { Some(n) => e = n, None => return Exit::Refused }
+        match if pc == f.ins { Some(Entry(f.jcode, 0)) } else { entry_at(m, pc) } { Some(n) => e = n, None => return Exit::Refused }
     }
-    match backend::enter(e.0, r) {
+    match backend::enter(e.0, e.1, r) {
         backend::EXIT_INTERPRET => Exit::Interpret,
         backend::EXIT_ENTER => Exit::Enter,
         backend::EXIT_RETURNED => Exit::Returned,

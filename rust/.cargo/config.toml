@@ -1,5 +1,0 @@
-[build]
-# - static addresses: the JIT embeds the address of the `vm` structure in 32 bits.
-# - tail-dup: gives every interpreter handler its own dispatch jump, like C's computed goto.
-#   LLVM refuses by default for blocks with this many successors. Without it, -Xint is up to 80% slower.
-rustflags = ["-C", "relocation-model=static", "-C", "llvm-args=-tail-dup-pred-size=1000 -tail-dup-succ-size=1000"]

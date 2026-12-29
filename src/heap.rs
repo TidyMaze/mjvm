@@ -42,14 +42,26 @@ static HEAP: Global<Heap> = Global::new(Heap {
     sweep: [0; NSC], roots: Vec::new(), marks: Vec::new(), live_bytes: 0,
 });
 
+/// Zeroed memory that costs nothing until it is used.
+#[cfg(unix)]
+fn reserve(size: usize) -> Option<*mut u8> {
+    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+    let p = unsafe { libc::mmap(null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
+    (p != libc::MAP_FAILED).then_some(p.cast())
+}
+#[cfg(target_family = "wasm")]
+fn reserve(size: usize) -> Option<*mut u8> {
+    const PAGE: usize = 65536;
+    let first = std::arch::wasm32::memory_grow(0, size.div_ceil(PAGE));
+    (first != usize::MAX).then(|| (first * PAGE) as *mut u8)
+}
+
 pub fn init(max: u64) {
     unsafe {
         let h = HEAP.get();
         let n = max as usize / BLOCK;
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
-        let p = libc::mmap(null_mut(), (n + 1) * BLOCK, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0);
-        if p == libc::MAP_FAILED { crate::fatal("cannot reserve the heap"); }
-        h.base = (p as *mut u8).add(p.align_offset(BLOCK));
+        let p = reserve((n + 1) * BLOCK).unwrap_or_else(|| crate::fatal("cannot reserve the heap"));
+        h.base = p.add(p.align_offset(BLOCK));
         h.blocks = vec![FREE; n];
         h.sizes = (1..=32).map(|i| i * 16).collect();
         for n in (2..=100).rev() {

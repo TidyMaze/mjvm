@@ -18,7 +18,9 @@ struct Sources {
 static SOURCES: Global<Option<Sources>> = Global::new(None);
 fn sources() -> &'static mut Sources { unsafe { SOURCES.get().get_or_insert_with(Sources::default) } }
 
+#[cfg(not(target_family = "wasm"))]
 fn le16(b: &[u8], at: usize) -> Option<usize> { Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize) }
+#[cfg(not(target_family = "wasm"))]
 fn le32(b: &[u8], at: usize) -> Option<usize> { Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize) }
 fn be32(b: &[u8], at: usize) -> Option<usize> { Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize) }
 
@@ -28,6 +30,7 @@ fn add(name: &[u8], data: &'static [u8], size: usize, deflated: bool) {
     sources().entries.entry(name.to_vec()).or_insert(Entry { data, size, deflated });
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Indexes a zip or jar through its central directory.
 fn add_zip(b: &'static [u8]) -> Option<()> {
     let end = (0..=b.len().checked_sub(22)?).rev().find(|&i| b[i..].starts_with(b"PK\x05\x06"))?;
@@ -59,6 +62,7 @@ pub fn add_library(b: &'static [u8]) -> Option<()> {
     Some(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// Adds a class path element: a directory or a jar.
 pub fn add_path(p: &str) {
     if !p.ends_with(".jar") { return sources().dirs.push(p.to_string()); }

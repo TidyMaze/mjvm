@@ -957,11 +957,12 @@ fn call_runtime(a: &mut Asm, function: u64) {
     a.rr(D, TEST, RAX, RAX);
 }
 
-/// Address of compiled code, from the offsets in `jmap`.
-pub unsafe fn address(offset: u32) -> *mut u8 { JIT.get().as_ref().map_or(null_mut(), |j| j.asm.address(offset as usize) as *mut u8) }
+unsafe fn address(offset: u32) -> *mut u8 { JIT.get().as_ref().map_or(null_mut(), |j| j.asm.address(offset as usize) as *mut u8) }
+/// Address of the code for an entry of `jmap`, which holds offsets.
+pub unsafe fn entry(_: *mut Method, offset: u32) -> (*mut u8, u32) { (address(offset), 0) }
 
 /// Runs compiled code on a frame, through the code at offset 0. The result is one of `EXIT_*`.
-pub unsafe fn enter(code: *mut u8, r: *mut Val) -> i32 {
+pub unsafe fn enter(code: *mut u8, _: u32, r: *mut Val) -> i32 {
     let trampoline = std::mem::transmute::<*mut u8, extern "C" fn(*mut u8, *mut Val, *mut VM) -> i32>(address(0));
     trampoline(code, r, &raw mut vm)
 }

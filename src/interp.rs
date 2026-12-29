@@ -18,7 +18,7 @@ use std::ffi::c_int;
 use std::ptr::null_mut;
 
 /// Loop iterations a thread may run before others get their turn.
-const TIME_SLICE: i32 = 200_000;
+pub const TIME_SLICE: i32 = 200_000;
 
 // ---- Operations shared with compiled code
 
@@ -225,7 +225,14 @@ enum Flow {
     Reschedule,
 }
 
+/// When `run` must return, or 0.
 static SLICE_END: Global<i64> = Global::new(0);
+/// For compiled code that does not count iterations itself: another thread is waiting, or the slice is over.
+#[cfg(target_family = "wasm")]
+pub unsafe fn should_yield() -> bool {
+    let others = thread::threads().any(|t| t != vm.cur && (*t).state != T_DEAD);
+    others || (*SLICE_END.get() != 0 && now_ns() >= *SLICE_END.get())
+}
 
 /// Runs Java threads. Returns 0 when all have ended, -1 at the end of the time slice (`slice_ms`, 0 for none),
 /// -2 on deadlock, or how many milliseconds to wait before anything can run.

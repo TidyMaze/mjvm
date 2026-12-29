@@ -5,13 +5,10 @@
 
 use crate::class::*;
 use crate::heap::{alloc, newarr};
+use crate::io;
 use crate::thread::{spawn, threads, LOCK_COUNT};
 use crate::vm::*;
 use std::ffi::{c_char, c_int};
-use std::io::Write;
-use std::mem::ManuallyDrop;
-use std::net::{TcpListener, TcpStream};
-use std::os::fd::{FromRawFd, IntoRawFd};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -20,13 +17,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 static OUT: Global<Vec<u8>> = Global::new(Vec::new());
 pub fn flush() {
     let out = unsafe { OUT.get() };
-    let _ = std::io::stdout().write_all(out).and_then(|_| std::io::stdout().flush());
+    io::print(1, out);
     out.clear();
 }
 fn write_out(fd: i32, b: &[u8]) {
     if fd == 2 {
         flush();
-        let _ = std::io::stderr().write_all(b);
+        io::print(2, b);
         return;
     }
     let out = unsafe { OUT.get() };
@@ -258,27 +255,6 @@ unsafe fn boxed_field(o: *mut Obj, f: &Field) -> *mut Obj {
     b
 }
 
-// ---- Files and sockets: -1 is an error or the end, -2 means "try again" (non-blocking socket)
-
-fn io_result(r: isize) -> i32 {
-    if r >= 0 { return r as i32; }
-    match std::io::Error::last_os_error().kind() { std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => -2, _ => -1 }
-}
-/// Borrows a listener without closing it at the end of the scope.
-unsafe fn listener(fd: i32) -> ManuallyDrop<TcpListener> { ManuallyDrop::new(TcpListener::from_raw_fd(fd)) }
-fn ready(s: TcpStream) -> i32 {
-    let _ = s.set_nonblocking(true).and_then(|_| s.set_nodelay(true));
-    s.into_raw_fd()
-}
-fn open(path: &str, mode: i32) -> i32 {
-    let mut o = std::fs::OpenOptions::new();
-    match mode { 0 => o.read(true), 1 => o.write(true).create(true).truncate(true), 2 => o.append(true).create(true), _ => o.write(true).create_new(true) };
-    match o.open(path) {
-        Ok(f) if !f.metadata().is_ok_and(|m| m.is_dir()) => f.into_raw_fd(),
-        _ => -1,
-    }
-}
-
 /// Bounds of a string or array copy, as `offset..offset + n` within `len`.
 fn in_bounds(off: i32, n: i32, len: u32) -> bool { off >= 0 && n >= 0 && off as i64 + n as i64 <= len as i64 }
 
@@ -403,13 +379,13 @@ natives! {
         "flush0" => |a| { flush(); Val::ZERO },
     }
     "java/io/FileIO" {
-        "open" => |a| Val::int(open(&a.str(0), a.i(1))),
-        "close" => |a| { if a.i(0) > 2 { libc::close(a.i(0)); } Val::ZERO },
+        "open" => |a| Val::int(io::open(&a.str(0), a.i(1))),
+        "close" => |a| { if a.i(0) > 2 { io::close(a.i(0)); } Val::ZERO },
         "read" => |a| {
             let (fd, b, off, n) = (a.i(0), a.a(1), a.i(2), a.i(3));
             if fd == 0 { flush(); }
             if !in_bounds(off, n, (*b).len) { return Val::int(-1); }
-            let r = io_result(libc::read(fd, Obj::data::<u8>(b).add(off as usize).cast(), n as usize));
+            let r = io::read(fd, &mut Obj::slice::<u8>(b)[off as usize..(off + n) as usize]);
             Val::int(if r == 0 { -1 } else { r })
         },
         "write" => |a| {
@@ -417,7 +393,7 @@ natives! {
             if !in_bounds(off, n, (*b).len) { return Val::int(-1); }
             let data = &Obj::slice::<u8>(b)[off as usize..(off + n) as usize];
             if fd <= 2 { write_out(fd, data); return Val::int(n); }
-            Val::int(io_result(libc::write(fd, data.as_ptr().cast(), data.len())))
+            Val::int(io::write(fd, data))
         },
         "stat" => |a| Val::long(match std::fs::metadata(a.str(0)) {
             Err(_) => -1,
@@ -434,26 +410,10 @@ natives! {
             Err(_) => Val::ZERO,
             Ok(d) => Val::obj(string_array(&d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())),
         },
-        "listen" => |a| {
-            let host = if a.i(1) != 0 { "127.0.0.1" } else { "0.0.0.0" };
-            match TcpListener::bind((host, a.i(0) as u16)) {
-                Ok(l) if l.set_nonblocking(true).is_ok() => Val::int(l.into_raw_fd()),
-                _ => Val::int(-1),
-            }
-        },
-        "accept" => |a| Val::int(match listener(a.i(0)).accept() {
-            Ok((s, _)) => ready(s),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted) => -2,
-            Err(_) => -1,
-        }),
-        "port" => |a| Val::int(listener(a.i(0)).local_addr().map_or(0, |p| p.port() as i32)),
-        "connect" => |a| {
-            use std::net::ToSocketAddrs;
-            Val::int(match (a.str(0).as_str(), a.i(1) as u16).to_socket_addrs() {
-                Err(_) => -3, // unknown host
-                Ok(addrs) => TcpStream::connect(&addrs.collect::<Vec<_>>()[..]).map_or(-1, ready),
-            })
-        },
+        "listen" => |a| Val::int(io::listen(if a.i(1) != 0 { "127.0.0.1" } else { "0.0.0.0" }, a.i(0) as u16)),
+        "accept" => |a| Val::int(io::accept(a.i(0))),
+        "port" => |a| Val::int(io::port(a.i(0))),
+        "connect" => |a| Val::int(io::connect(&a.str(0), a.i(1) as u16)),
     }
     "java/lang/String" {
         "intern" => |a| Val::obj(intern(a.a(0))),

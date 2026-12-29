@@ -1,36 +1,13 @@
-//! mjvm: a compact JVM.
-//!
-//! Bytecode is translated to register code, interpreted, then compiled when hot.
-#![allow(static_mut_refs)] // the VM state is one C-layout struct, used by a single OS thread
+//! Command line.
 
-#[cfg(target_arch = "x86_64")]
-mod asm;
-mod class;
-mod heap;
-mod interp;
-mod ir;
-mod jit;
-#[cfg(target_arch = "x86_64")]
-mod jit_x64;
-mod native;
-mod op;
-mod thread;
-mod translate;
-mod vm;
-mod zip;
-
+use crate::vm::vm as state;
+use crate::{class, fatal, heap, interp, native, zip, LIBRARY};
 use std::ffi::OsString;
 use std::process::exit;
 use std::time::Duration;
-use vm::vm as state;
 
-static LIBRARY: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../out/lib.bin"));
 const USAGE: &str = "usage: mjvm [-cp dir|x.jar[:...]] [-Xint] [-Xmx512m] [-verbose:gc] Class [args]\n       mjvm [options] -jar x.jar [args]";
 
-pub fn fatal(msg: &str) -> ! {
-    eprintln!("mjvm: {msg}");
-    exit(1)
-}
 
 struct Options {
     heap: u64,
@@ -75,7 +52,7 @@ fn parse_args() -> Option<Options> {
     Some(o)
 }
 
-fn main() {
+pub fn main() {
     zip::add_library(LIBRARY).unwrap_or_else(|| fatal("corrupt embedded library"));
     let Some(o) = parse_args() else { eprintln!("{USAGE}"); exit(2) };
     heap::init(o.heap);

@@ -73,10 +73,12 @@ impl Ir {
         // SAFETY: argument lists are copied along with their instruction.
         unsafe { args_after(&self.ins[i]) }
     }
+    #[cfg(target_arch = "x86_64")]
     pub fn def(&self, i: usize) -> Option<usize> {
         let x = &self.ins[i];
         (self.op(i).format()[0] == b'd' && x.a != NOREG).then_some(x.a as usize)
     }
+    #[cfg(target_arch = "x86_64")]
     pub fn for_each_use(&self, i: usize, mut f: impl FnMut(usize)) {
         let x = &self.ins[i];
         let op = self.op(i);
