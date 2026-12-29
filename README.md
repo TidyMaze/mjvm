@@ -115,7 +115,7 @@ make wasm     # WebAssembly build (pip install ziglang)
 - [x] x86-64 JIT with inlining
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
-- [ ] **Rewrite from C to Rust**
+- [ ] **Rewrite from C to Rust** (in progress on the `rust` branch)
 - [ ] Step-by-step visualizer: bytecode, registers, heap and GC, live
 
 ## ⚠️ What it is not
