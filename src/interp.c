@@ -127,7 +127,7 @@ OPS(X)
 #define FIN pc++; NEXT
 #define THROWC(...) do { FPC(R) = pc; vm.R = R; throwc(__VA_ARGS__); goto throw_; } while (0)
 #define CHK(o) if (UNLIKELY(!(o))) goto npe
-#define JUMP(cond) { if (cond) { i32 o = pc->t; pc += o; if (o < 0) goto backedge; NEXT; } FIN; }
+#define JUMP(cond) { if (cond) { i32 o = pc->t; pc += o; if (o <= 0) goto backedge; NEXT; } FIN; }
 #define SLOW FPC(R) = pc; vm.R = R; if (UNLIKELY(slowop(R, pc))) goto trap;
 #define GCPOINT if (UNLIKELY(vm.gcbytes > vm.gclimit)) { FPC(R) = pc; vm.cur->R = R; gc(); }
 

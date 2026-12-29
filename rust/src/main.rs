@@ -1,16 +1,20 @@
 //! mjvm: a compact JVM.
 //!
-//! `heap`, `class`, `zip` and `native` are Rust. The bytecode translator, the interpreter
-//! and the JIT are still the C files in `../src`, linked in by `build.rs`.
+//! Only the x86-64 JIT compiler is still C (`../src/jit.c`), linked in by `build.rs`.
 #![allow(static_mut_refs)] // the VM state is one C-layout struct, used by a single OS thread
 
 mod class;
 mod heap;
+mod interp;
+mod jit;
 mod native;
+mod op;
+mod thread;
+mod translate;
 mod vm;
 mod zip;
 
-use std::ffi::{CString, OsString};
+use std::ffi::OsString;
 use std::process::exit;
 use std::time::Duration;
 use vm::vm as state;
@@ -69,15 +73,12 @@ fn main() {
     zip::add_library(LIBRARY).unwrap_or_else(|| fatal("corrupt embedded library"));
     let Some(o) = parse_args() else { eprintln!("{USAGE}"); exit(2) };
     heap::init(o.heap);
-    let c = |s: &String| CString::new(s.as_str()).unwrap_or_else(|_| fatal("NUL byte in an argument"));
-    let args: Vec<CString> = o.args.iter().map(c).collect();
-    let argv: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
     unsafe {
         state.jit = o.jit as i32;
         state.trace = o.trace as i32;
-        if vm::vm_boot(c(&o.main).as_ptr(), argv.len() as i32, argv.as_ptr()) != 0 { exit(1); }
+        if let Err(e) = interp::boot(&o.main, &o.args) { fatal(&e); }
         loop {
-            match vm::vm_run(0) {
+            match interp::run(0) {
                 0 => break,
                 -2 => { eprintln!("mjvm: deadlock, every thread is waiting"); exit(3); }
                 ms => std::thread::sleep(Duration::from_millis(ms.max(0) as u64)),

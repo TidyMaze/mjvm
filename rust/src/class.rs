@@ -36,10 +36,6 @@ pub fn symbol(s: &[u8]) -> *const c_char {
     t.symbols.insert(&v[..s.len()], v.as_ptr() as *const c_char);
     v.as_ptr() as *const c_char
 }
-#[no_mangle]
-pub unsafe extern "C" fn sym(s: *const c_char, n: c_int) -> *const c_char {
-    symbol(if n < 0 { bytes(s) } else { std::slice::from_raw_parts(s as *const u8, n as usize) })
-}
 
 /// Calls `f` on every object kept alive by classes and interned strings.
 pub unsafe fn for_each_root(mut f: impl FnMut(*mut Obj)) {
@@ -70,12 +66,11 @@ unsafe fn set_super(k: *mut Class, s: *mut Class) {
     if k.depth < 8 { k.supers[k.depth as usize] = k; }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn arrayof(e: *mut Class) -> *mut Class {
+pub unsafe fn arrayof(e: *mut Class) -> *mut Class {
     if !(*e).arr.is_null() { return (*e).arr; }
     let name = bytes((*e).name);
     let full = if !(*e).elem.is_null() || (*e).etype != 0 { [b"[", name].concat() } else { [b"[L", name, b";"].concat() };
-    let k = Box::leak(Box::new(Class { name: symbol(&full), elem: e, kind: 2, eshift: 3, state: C_DONE, ..zeroed() }));
+    let k = Box::leak(Box::new(Class { name: symbol(&full), elem: e, kind: 2, eshift: size_of::<usize>().trailing_zeros() as u8, state: C_DONE, ..zeroed() }));
     let object = load_class(b"java/lang/Object");
     set_super(k, object);
     k.vt = (*object).vt;
@@ -123,12 +118,9 @@ pub unsafe fn load_class(name: &[u8]) -> *mut Class {
     throw("java/lang/NoClassDefFoundError", Some(&why));
     null_mut()
 }
-#[no_mangle]
-pub unsafe extern "C" fn load(name: *const c_char) -> *mut Class { load_class(bytes(name)) }
 
 /// Class named by a constant pool entry, resolved on first use.
-#[no_mangle]
-pub unsafe extern "C" fn cpclass(k: *mut Class, i: c_int) -> *mut Class {
+pub unsafe fn cpclass(k: *mut Class, i: c_int) -> *mut Class {
     let c = (*k).cp.add(i as usize);
     if (*c).tag == 7 {
         let r = load_class(bytes((*(*k).cp.add((*c).x as usize)).v.s));
@@ -145,25 +137,22 @@ fn lineage(k: *mut Class) -> impl Iterator<Item = *mut Class> {
     std::iter::successors(Some(k), |&c| non_null(unsafe { (*c).sup }))
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn subclass(s: *mut Class, t: *mut Class) -> c_int {
-    let yes = if s == t {
+/// Is `s` the class `t`, or a subclass or implementation of it?
+pub unsafe fn is_a(s: *mut Class, t: *mut Class) -> bool {
+    if s == t {
         true
     } else if (*t).flags & ACC_INTERFACE != 0 {
         Class::interfaces(s).contains(&t)
     } else if !(*t).elem.is_null() {
-        !(*s).elem.is_null() && (*s).etype == 0 && (*t).etype == 0 && subclass((*s).elem, (*t).elem) != 0
+        !(*s).elem.is_null() && (*s).etype == 0 && (*t).etype == 0 && is_a((*s).elem, (*t).elem)
     } else if (*t).depth < 8 {
         (*s).supers[(*t).depth as usize] == t
     } else {
         lineage(s).any(|c| c == t)
-    };
-    yes as c_int
+    }
 }
-pub unsafe fn is_a(s: *mut Class, t: *mut Class) -> bool { subclass(s, t) != 0 }
 
-#[no_mangle]
-pub unsafe extern "C" fn findf(k: *mut Class, name: *const c_char, desc: *const c_char) -> *mut Field {
+pub unsafe fn findf(k: *mut Class, name: *const c_char, desc: *const c_char) -> *mut Field {
     for c in lineage(k) {
         if let Some(f) = Class::fields(c).iter_mut().find(|f| f.name == name && (desc.is_null() || f.desc == desc)) { return f; }
     }
@@ -180,8 +169,7 @@ unsafe fn own_method(c: *mut Class, name: *const c_char, desc: *const c_char) ->
 unsafe fn is_abstract(m: *mut Method) -> bool { (*m).flags & ACC_ABSTRACT != 0 }
 
 /// Method resolution: superclasses first, then the most specific interface method.
-#[no_mangle]
-pub unsafe extern "C" fn findm(k: *mut Class, name: *const c_char, desc: *const c_char) -> *mut Method {
+pub unsafe fn findm(k: *mut Class, name: *const c_char, desc: *const c_char) -> *mut Method {
     for c in lineage(k) {
         if let Some(m) = own_method(c, name, desc) { return m; }
     }
@@ -230,8 +218,7 @@ pub unsafe extern "C" fn icfind(ic: *mut ICall, k: *mut Class) -> *mut Method {
 // ---- Linking
 
 /// Fills in argument slots, return type and entry point.
-#[no_mangle]
-pub unsafe extern "C" fn method_init(m: *mut Method) {
+pub unsafe fn method_init(m: *mut Method) {
     let m = &mut *m;
     m.nslots = (m.flags & ACC_STATIC == 0) as u16;
     let mut d = &bytes(m.desc)[1..];
@@ -296,8 +283,7 @@ unsafe fn build_vtable(k: *mut Class) {
     (*k).vt = leak(vt);
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn link_class(k: *mut Class) {
+pub unsafe fn link_class(k: *mut Class) {
     let mut all: Vec<*mut Class> = if (*k).sup.is_null() { vec![] } else { Class::interfaces((*k).sup).to_vec() };
     for &i in slice((*k).ifs, (*k).nifs).iter() {
         for x in std::iter::once(i).chain(Class::interfaces(i).iter().copied()) {
@@ -452,8 +438,7 @@ unsafe fn parse(b: &'static [u8]) -> Parsed<*mut Class> {
 }
 
 /// The java.lang.Class object of a class.
-#[no_mangle]
-pub unsafe extern "C" fn mirror(k: *mut Class) -> *mut Obj {
+pub unsafe fn mirror(k: *mut Class) -> *mut Obj {
     if (*k).mirror.is_null() {
         let o = alloc(vm.class_c, (*vm.class_c).isize);
         *Obj::field::<i64>(o, vm.ocptr) = k as i64;
@@ -479,8 +464,7 @@ pub unsafe fn string16(c: &[u16]) -> *mut Obj {
 pub unsafe fn string(s: &str) -> *mut Obj { string16(&s.encode_utf16().collect::<Vec<_>>()) }
 
 /// New string from a constant pool entry: "modified UTF-8", where surrogates are encoded one by one.
-#[no_mangle]
-pub unsafe extern "C" fn newstr(s: *const c_char) -> *mut Obj {
+pub unsafe fn newstr(s: *const c_char) -> *mut Obj {
     let b = bytes(s);
     if let Ok(s) = std::str::from_utf8(b) { return string(s); }
     let (mut v, mut i) = (Vec::with_capacity(b.len()), 0);
@@ -495,8 +479,7 @@ pub unsafe extern "C" fn newstr(s: *const c_char) -> *mut Obj {
 }
 
 /// The unique instance of a string with the same content.
-#[no_mangle]
-pub unsafe extern "C" fn intern(s: *mut Obj) -> *mut Obj { *tables().strings.entry(chars(s).to_vec()).or_insert(s) }
+pub unsafe fn intern(s: *mut Obj) -> *mut Obj { *tables().strings.entry(chars(s).to_vec()).or_insert(s) }
 
 /// Rust copy of a Java string; "null" for null.
 pub unsafe fn to_rust(s: *mut Obj) -> String { if s.is_null() { "null".into() } else { String::from_utf16_lossy(chars(s)) } }
@@ -510,12 +493,4 @@ pub unsafe fn throw(class: &str, msg: Option<&str>) {
     if let Some(m) = msg { *Obj::field(o, vm.omsg) = string(m); }
     native::fill_trace(o);
     vm.exc = o;
-}
-/// C side of `throw`: messages hold internal class names, shown with dots.
-#[no_mangle]
-pub unsafe extern "C" fn throw_msg(class: *const c_char, msg: *const c_char) {
-    let class = text(class);
-    let msg = (!msg.is_null()).then(|| text(msg).into_owned());
-    let msg = msg.map(|m| if class.ends_with("NoClassDefFoundError") || m.starts_with("/ ") { m } else { m.replace('/', ".") });
-    throw(&class, msg.as_deref());
 }

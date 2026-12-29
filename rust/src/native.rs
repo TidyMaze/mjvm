@@ -5,6 +5,7 @@
 
 use crate::class::*;
 use crate::heap::{alloc, newarr};
+use crate::thread::{spawn, threads, LOCK_COUNT};
 use crate::vm::*;
 use std::ffi::{c_char, c_int};
 use std::io::Write;
@@ -32,13 +33,9 @@ fn write_out(fd: i32, b: &[u8]) {
     out.extend_from_slice(b);
     if out.len() > 1 << 16 { flush(); }
 }
-#[no_mangle]
-pub extern "C" fn out_flush() { flush(); }
-
 // ---- Time
 
-#[no_mangle]
-pub extern "C" fn now_ns() -> i64 {
+pub fn now_ns() -> i64 {
     static START: Global<Option<Instant>> = Global::new(None);
     // Never 0: a zero wake-up time means "no timeout".
     unsafe { START.get().get_or_insert_with(Instant::now).elapsed().as_nanos() as i64 + 1 }
@@ -126,12 +123,11 @@ fn parse_double(s: &str) -> Option<f64> {
 
 // ---- String concatenation (invokedynamic makeConcatWithConstants)
 
-/// Matches `Concat` in translate.c.
+/// Payload of CONCAT. In the recipe, \u{1} is an argument and \u{2} a constant.
 #[repr(C)]
-struct Concat { recipe: *const c_char, desc: *const c_char, consts: *mut *mut Obj }
+pub struct Concat { pub recipe: *const c_char, pub desc: *const c_char, pub consts: *mut *mut Obj }
 
-#[no_mangle]
-pub unsafe extern "C" fn concat(r: *mut Val, pc: *mut Ins) {
+pub unsafe fn concat(r: *mut Val, pc: *mut Ins) {
     static BUF: Global<Vec<u16>> = Global::new(Vec::new());
     let out = BUF.get();
     out.clear();
@@ -193,7 +189,7 @@ unsafe fn throw_null() -> Val { throw("java/lang/NullPointerException", None); V
 unsafe fn out_of_memory() -> Val { throw("java/lang/OutOfMemoryError", Some("Java heap space")); Val::ZERO }
 unsafe fn class_of(a: &Args) -> *mut Class { *Obj::field::<i64>(a.a(0), vm.ocptr) as *mut Class }
 fn dotted(s: &str) -> String { s.replace('/', ".") }
-unsafe fn string_array(v: &[String]) -> *mut Obj {
+pub unsafe fn string_array(v: &[String]) -> *mut Obj {
     let r = newarr(arrayof(vm.string), v.len() as i32);
     for (slot, s) in Obj::slice::<*mut Obj>(r).iter_mut().zip(v) { *slot = string(s); }
     r
@@ -201,9 +197,6 @@ unsafe fn string_array(v: &[String]) -> *mut Obj {
 
 // ---- Threads
 
-fn threads() -> impl Iterator<Item = *mut Thread> {
-    unsafe { std::iter::successors(non_null(vm.threads), |&t| non_null((*t).next)) }
-}
 unsafe fn thread_of(o: *mut Obj) -> Option<*mut Thread> { threads().find(|&t| (*t).obj == o && (*t).state != T_DEAD) }
 unsafe fn notify(o: *mut Obj, all: bool) -> Val {
     if Obj::owner(o) != (*vm.cur).id { throw("java/lang/IllegalMonitorStateException", Some("current thread is not owner")); return Val::ZERO; }
@@ -220,8 +213,7 @@ unsafe fn interrupted() -> bool {
 
 // ---- Stack traces: a long[] of (method, bytecode offset) pairs
 
-#[no_mangle]
-pub unsafe extern "C" fn fill_trace(ex: *mut Obj) {
+pub unsafe fn fill_trace(ex: *mut Obj) {
     let mut frames: Vec<i64> = vec![];
     let mut constructing = true;
     let mut r = vm.r;
@@ -325,7 +317,7 @@ natives! {
             if Obj::owner(o) != t.id { throw("java/lang/IllegalMonitorStateException", Some("current thread is not owner")); return Val::ZERO; }
             if interrupted() { return Val::ZERO; }
             // Release the lock whatever its depth; the scheduler restores it on wake-up.
-            t.cnt = (*o).lw & 0xF_FFFC;
+            t.cnt = (*o).lw & LOCK_COUNT;
             (*o).lw &= 1;
             t.state = T_WAITING;
             t.wobj = o;
@@ -335,7 +327,7 @@ natives! {
         },
     }
     "java/lang/Thread" {
-        "start0" => |a| { let t = newthread(a.a(0)); if !t.is_null() { (*t).daemon = a.i(1) as u8; } Val::ZERO },
+        "start0" => |a| { let t = spawn(a.a(0)); if !t.is_null() { (*t).daemon = a.i(1) as u8; } Val::ZERO },
         "currentThread" => |a| Val::obj((*vm.cur).obj),
         "isAlive" => |a| Val::bool(thread_of(a.a(0)).is_some()),
         "sleep0" => |a| {

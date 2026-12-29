@@ -1,8 +1,7 @@
 //! Class and resource lookup: embedded library, jars, then directories.
 
-use crate::vm::{bytes, Global};
+use crate::vm::Global;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
 
 /// Where the bytes of an entry are. Archives stay mapped for the life of the process.
 struct Entry {
@@ -78,13 +77,4 @@ pub fn find(name: &[u8], class: bool) -> Option<&'static [u8]> {
     let name = std::str::from_utf8(name).ok()?;
     sources().dirs.iter().find_map(|d| std::fs::read(format!("{d}/{name}{}", if class { ".class" } else { "" })).ok())
         .map(|v| &*Box::leak(v.into_boxed_slice()))
-}
-
-/// C entry point, until everything is ported.
-#[no_mangle]
-pub unsafe extern "C" fn findres(name: *const c_char, class: c_int, len: *mut u32) -> *const u8 {
-    match find(bytes(name), class != 0) {
-        Some(b) => { *len = b.len() as u32; b.as_ptr() }
-        None => std::ptr::null(),
-    }
 }

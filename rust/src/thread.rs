@@ -1,0 +1,174 @@
+//! Green threads: monitors, scheduler, and the pseudo-frames threads start from.
+
+use crate::class::{findm, non_null, symbol, throw};
+use crate::native::now_ns;
+use crate::op::Op;
+use crate::translate::NOREG;
+use crate::vm::*;
+use std::alloc::{alloc as raw_alloc, dealloc, Layout};
+use std::ptr::null_mut;
+
+/// Slots kept free above every thread's limit: small frames need no exact check.
+const HEADROOM: usize = 2048;
+const MAX_THREADS: usize = 4096; // thread ids are 12 bits in object headers
+
+// ---- Monitors, stored in object headers
+
+pub fn threads() -> impl Iterator<Item = *mut Thread> {
+    unsafe { std::iter::successors(non_null(vm.threads), |&t| non_null((*t).next)) }
+}
+
+/// Takes a monitor for the current thread. If another thread holds it, blocks and returns false;
+/// the instruction runs again once the monitor is free.
+pub unsafe fn lock(o: *mut Obj) -> bool {
+    let me = &mut *vm.cur;
+    match Obj::owner(o) {
+        0 => (*o).lw |= me.id << 20,
+        id if id == me.id => (*o).lw += 4,
+        _ => {
+            me.state = T_BLOCKED;
+            me.wobj = o;
+            vm.resched = 1;
+            return false;
+        }
+    }
+    true
+}
+/// Releases a monitor once. Returns false if the current thread does not hold it.
+pub unsafe fn unlock(o: *mut Obj) -> bool {
+    if Obj::owner(o) != (*vm.cur).id { return false; }
+    if (*o).lw & LOCK_COUNT != 0 { (*o).lw -= 4 } else { (*o).lw &= 0xF_FFFF }
+    true
+}
+pub const LOCK_COUNT: u32 = 0xF_FFFC;
+
+// ---- Thread creation
+
+/// Code of the frame at the bottom of a stack: call the entry point, then end the thread.
+/// Uncaught exceptions restart it at `UNCAUGHT`.
+struct Base {
+    code: [[Ins; 8]; 2], // main thread, other threads
+    method: Method,
+}
+const UNCAUGHT: usize = 4;
+const AFTER_UNCAUGHT: usize = 6;
+static BASE: Global<Option<Base>> = Global::new(None);
+
+pub unsafe fn init() {
+    let method = |name: &[u8], desc: &[u8]| findm(vm.thread, symbol(name), symbol(desc)) as u64;
+    let call = |op: Op, m: u64| Ins { op: op as u16, a: NOREG, b: 1, c: 1, u: m }; // argument list: register 0
+    let args = Ins { op: 0, a: 0, b: 0, c: 0, u: 0 };
+    let end = Ins { op: Op::THEND as u16, ..args };
+    let uncaught = call(Op::INVS, method(b"uncaught", b"(Ljava/lang/Throwable;)V"));
+    let code = |entry| [entry, args, end, end, uncaught, args, end, end];
+    let zero: Method = std::mem::zeroed();
+    let base = Method { cls: vm.thread, name: symbol(b"<base>"), desc: symbol(b"()V"), nregs: 2, ..zero };
+    *BASE.get() = Some(Base { code: [code(call(Op::INVSC, 0)), code(call(Op::INVV, method(b"run", b"()V")))], method: base });
+}
+pub unsafe fn set_main(m: *mut Method) { if let Some(b) = BASE.get() { b.code[0][0].u = m as u64; } }
+pub unsafe fn is_base(m: *mut Method) -> bool { BASE.get().as_mut().is_some_and(|b| std::ptr::eq(m, &b.method)) }
+
+/// Where a base frame continues after an exception that nothing caught.
+/// The flag says whether the uncaught handler must be called with the exception.
+pub unsafe fn after_uncaught(pc: *mut Ins) -> (*mut Ins, bool) {
+    let Some(b) = BASE.get() else { unreachable!() };
+    let code = b.code.iter_mut().find(|c| c.as_ptr_range().contains(&(pc as *const Ins))).expect("pc of a base frame");
+    let handling = pc >= &mut code[UNCAUGHT] as *mut Ins;
+    (&mut code[if handling { AFTER_UNCAUGHT } else { UNCAUGHT }], !handling)
+}
+
+fn stack_layout(main: bool) -> Layout { Layout::array::<Val>(if main { 1 << 19 } else { 1 << 17 }).expect("constant size") }
+
+static IDS: Global<[bool; MAX_THREADS]> = Global::new([false; MAX_THREADS]);
+
+/// Creates a runnable thread for a java.lang.Thread, or the main thread if `o` is null.
+/// Returns null with a pending exception when there are too many.
+pub unsafe fn spawn(o: *mut Obj) -> *mut Thread {
+    // Forget threads that have ended.
+    let mut link = &raw mut vm.threads;
+    while !(*link).is_null() {
+        let t = *link;
+        if (*t).state == T_DEAD && t != vm.cur {
+            *link = (*t).next;
+            IDS.get()[(*t).id as usize] = false;
+            drop(Box::from_raw(t));
+        } else {
+            link = &raw mut (*t).next;
+        }
+    }
+    let Some(id) = (1..MAX_THREADS).find(|&i| !IDS.get()[i]) else {
+        throw("java/lang/OutOfMemoryError", Some("unable to create native thread"));
+        return null_mut();
+    };
+    IDS.get()[id] = true;
+    let main = o.is_null();
+    let layout = stack_layout(main);
+    // Left uninitialized, so untouched pages cost nothing.
+    let stack = raw_alloc(layout) as *mut Val;
+    if stack.is_null() { crate::fatal("out of memory"); }
+    let Some(base) = BASE.get() else { unreachable!() };
+    let r = stack.add(FRAME_HEADER);
+    set_frame(r, &mut base.method, null_mut());
+    set_frame_pc(r, base.code[!main as usize].as_mut_ptr());
+    *r = Val::obj(o);
+    *r.add(1) = Val::ZERO;
+    let t = Box::into_raw(Box::new(Thread {
+        next: vm.threads, obj: o, exc: null_mut(), wobj: null_mut(),
+        stack, limit: stack.add(layout.size() / size_of::<Val>() - HEADROOM), r,
+        id: id as u32, cnt: 0, wake: 0, state: T_RUN, intr: 0, daemon: 0,
+    }));
+    vm.threads = t;
+    t
+}
+
+/// Ends the current thread and wakes up those waiting in `join`.
+pub unsafe fn finish_current(main: bool) {
+    let t = &mut *vm.cur;
+    t.state = T_DEAD;
+    dealloc(t.stack.cast(), stack_layout(main));
+    t.stack = null_mut();
+    for w in threads().filter(|&w| (*w).state == T_WAITING && (*w).wobj == t.obj) { (*w).state = T_RELOCK; }
+}
+pub unsafe fn is_main(pc: *mut Ins) -> bool { BASE.get().as_ref().is_some_and(|b| b.code[0].as_ptr_range().contains(&(pc as *const Ins))) }
+
+// ---- Scheduling
+
+pub enum Next {
+    Run(*mut Thread),
+    /// Nothing can run before this many milliseconds.
+    Idle(i32),
+    Deadlock,
+    Finished,
+}
+
+/// Round robin from the thread after the current one, waking up those whose wait is over.
+pub unsafe fn schedule() -> Next {
+    if !threads().any(|t| (*t).state != T_DEAD && (*t).daemon == 0) { return Next::Finished; }
+    let first = if vm.cur.is_null() { vm.threads } else { non_null((*vm.cur).next).unwrap_or(vm.threads) };
+    let mut now = 0;
+    let mut earliest = i64::MAX;
+    let mut p = first;
+    loop {
+        let t = &mut *p;
+        if matches!(t.state, T_SLEEP | T_WAITING) && t.wake != 0 {
+            if now == 0 { now = now_ns(); }
+            if now >= t.wake { t.state = if t.state == T_SLEEP { T_RUN } else { T_RELOCK } } else { earliest = earliest.min(t.wake); }
+        }
+        if t.state == T_BLOCKED && Obj::owner(t.wobj) == 0 {
+            t.state = T_RUN;
+            t.wobj = null_mut();
+        }
+        if t.state == T_RELOCK && Obj::owner(t.wobj) == 0 {
+            // Back from Object.wait: take the monitor again, as many times as before.
+            (*t.wobj).lw |= t.id << 20 | t.cnt;
+            t.cnt = 0;
+            t.wobj = null_mut();
+            t.wake = 0;
+            t.state = T_RUN;
+        }
+        if t.state == T_RUN { return Next::Run(p); }
+        p = non_null(t.next).unwrap_or(vm.threads);
+        if p == first { break; }
+    }
+    if earliest == i64::MAX { Next::Deadlock } else { Next::Idle(((earliest - now + 999_999) / 1_000_000).clamp(1, 1_000_000) as i32) }
+}

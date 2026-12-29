@@ -239,8 +239,7 @@ impl Heap {
 
 /// Allocates a zeroed object, or returns null when the heap is full.
 /// Never collects: only the interpreter does, at points where every root is in a frame.
-#[no_mangle]
-pub unsafe extern "C" fn alloc(k: *mut Class, size: u32) -> *mut Obj {
+pub unsafe fn alloc(k: *mut Class, size: u32) -> *mut Obj {
     let h = HEAP.get();
     let o;
     if size as usize <= MAX_SMALL {
@@ -263,8 +262,7 @@ pub unsafe extern "C" fn alloc(k: *mut Class, size: u32) -> *mut Obj {
 }
 
 /// Allocates an array. `acls` is the array class, not the element class.
-#[no_mangle]
-pub unsafe extern "C" fn newarr(acls: *mut Class, n: i32) -> *mut Obj {
+pub unsafe fn newarr(acls: *mut Class, n: i32) -> *mut Obj {
     let size = DATA as u64 + ((n as u32 as u64) << (*acls).eshift);
     if size > 0xF000_0000 { return null_mut(); }
     let o = alloc(acls, size as u32);
@@ -272,9 +270,7 @@ pub unsafe extern "C" fn newarr(acls: *mut Class, n: i32) -> *mut Obj {
     o
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn gc() { HEAP.get().collect(); }
+pub unsafe fn gc() { HEAP.get().collect(); }
 
 /// Keeps an object alive forever.
-#[no_mangle]
-pub unsafe extern "C" fn addroot(o: *mut Obj) { HEAP.get().roots.push(o); }
+pub unsafe fn addroot(o: *mut Obj) { HEAP.get().roots.push(o); }

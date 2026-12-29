@@ -1,6 +1,6 @@
-// Transitional: the parts not ported yet are still compiled from ../src (C).
+// Transitional: the x86-64 JIT is still compiled from ../src (C).
 fn main() {
-    let c = ["../src/translate.c", "../src/interp.c", "../src/jit.c", "c/shim.c"];
+    let c = ["../src/jit.c"];
     cc::Build::new()
         .files(c)
         .include("../src")

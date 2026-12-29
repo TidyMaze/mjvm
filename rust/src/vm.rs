@@ -39,6 +39,8 @@ pub struct Obj {
     pub cls: *mut Class,
     pub lw: u32,
     pub len: u32,
+    #[cfg(target_pointer_width = "32")]
+    pad: u32,
 }
 
 /// Offset of the first array element.
@@ -150,7 +152,13 @@ pub struct Ins {
     pub a: u16,
     pub b: u16,
     pub c: u16,
+    /// Constant, pointer, or immediate (low half) and jump displacement (high half).
     pub u: u64,
+}
+impl Ins {
+    pub fn imm(&self) -> i32 { self.u as i32 }
+    pub fn target(&self) -> i32 { (self.u >> 32) as i32 }
+    pub fn ptr<T>(&self) -> *mut T { self.u as usize as *mut T }
 }
 
 #[repr(C)]
@@ -198,9 +206,13 @@ impl Class {
     pub unsafe fn interfaces<'a>(this: *mut Class) -> &'a mut [*mut Class] { slice((*this).allif, (*this).nall) }
 }
 
+pub const C_RUNNING: u8 = 1;
 pub const C_DONE: u8 = 2;
+pub const C_ERROR: u8 = 3;
 pub const ACC_PRIVATE: u16 = 2;
 pub const ACC_STATIC: u16 = 8;
+pub const ACC_FINAL: u16 = 16;
+pub const ACC_SYNC: u16 = 32;
 pub const ACC_NATIVE: u16 = 256;
 pub const ACC_INTERFACE: u16 = 512;
 pub const ACC_ABSTRACT: u16 = 1024;
@@ -229,7 +241,10 @@ pub struct Thread {
     pub daemon: u8,
 }
 
-// Frame header, stored in the three slots below the registers.
+/// Slots below the registers of a frame: method, pc, previous frame.
+pub const FRAME_HEADER: usize = 3;
+pub unsafe fn set_frame(r: *mut Val, m: *mut Method, prev: *mut Val) { *(r.sub(3) as *mut *mut Method) = m; *(r.sub(1) as *mut *mut Val) = prev; }
+pub unsafe fn set_frame_pc(r: *mut Val, pc: *mut Ins) { *(r.sub(2) as *mut *mut Ins) = pc; }
 pub unsafe fn frame_method(r: *mut Val) -> *mut Method { *(r.sub(3) as *mut *mut Method) }
 pub unsafe fn frame_pc(r: *mut Val) -> *mut Ins { *(r.sub(2) as *mut *mut Ins) }
 pub unsafe fn frame_prev(r: *mut Val) -> *mut Val { *(r.sub(1) as *mut *mut Val) }
@@ -303,13 +318,13 @@ impl<T> Global<T> {
     pub unsafe fn get(&self) -> &mut T { &mut *self.0.get() }
 }
 
-extern "C" {
-    pub static mut jstub_enter: *mut u8;
-    pub static mut jstub_native: *mut u8;
-    pub fn vm_boot(main: *const c_char, argc: c_int, argv: *const *const c_char) -> c_int;
-    pub fn vm_run(slice_ms: c_int) -> c_int;
-    pub fn newthread(o: *mut Obj) -> *mut Thread;
-}
+/// Entry points of methods that are not compiled, and of native methods. Set by the JIT.
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+pub static mut jstub_enter: *mut u8 = null_mut();
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+pub static mut jstub_native: *mut u8 = null_mut();
 
 /// Bytes of a C string that lives as long as the VM (symbols do).
 pub unsafe fn bytes(p: *const c_char) -> &'static [u8] { CStr::from_ptr(p).to_bytes() }
@@ -326,4 +341,4 @@ pub fn desc_type(d: &[u8]) -> (u8, &[u8]) {
 pub fn type_index(t: u8) -> usize {
     match t { b'Z' | b'B' => 0, b'C' => 1, b'S' => 2, b'I' => 3, b'J' => 4, b'F' => 5, b'D' => 6, _ => 7 }
 }
-pub fn type_size(t: u8) -> u32 { [1, 2, 2, 4, 8, 4, 8, 8][type_index(t)] }
+pub fn type_size(t: u8) -> u32 { [1, 2, 2, 4, 8, 4, 8, size_of::<usize>() as u32][type_index(t)] }
