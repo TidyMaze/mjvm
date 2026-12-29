@@ -1,57 +1,65 @@
-# mjvm : une JVM compacte, écrite de zéro
+# mjvm: a compact JVM written from scratch
 
-Environ 1 500 lignes de C (denses), sans dépendance. Un seul binaire d'environ 350 Ko, bibliothèque Java comprise (compressée).
+About 1,500 (dense) lines of C with no dependencies beyond libc. A single small binary, with the compressed Java library embedded.
 
-    make                                  # construit out/mjvm
-    javac MonProg.java
-    out/mjvm -cp . MonProg
+    make                                  # builds out/mjvm
+    javac MyProg.java
+    out/mjvm -cp . MyProg
     out/mjvm -jar app.jar
 
-Options : `-cp a:b`, `-Xint` (sans JIT), `-Xmx512m`, `-verbose:gc`.
-Autres cibles : `make test`, `make fuzz`, `make bench`, `make wasm`.
+Requirements: gcc and a JDK 21 (`javac` compiles the bundled library). The WebAssembly build also needs `pip install ziglang`.
 
-## Comment ça marche
+Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-verbose:gc`.
+Other targets: `make test`, `make fuzz`, `make bench`, `make wasm`.
 
-| Fichier | Rôle |
+## How it works
+
+| File | Role |
 |---|---|
-| `src/class.c` | lit les .class, dispose les champs, construit les vtables |
-| `src/translate.c` | bytecode à pile -> code à registres ; lambdas |
-| `src/interp.c` | interpréteur, exceptions, threads verts |
-| `src/jit.c` | code machine x86-64 : vivacité, coloration de registres, intégration des petites méthodes |
-| `src/zip.c` | DEFLATE, .jar, lib embarquée |
-| `src/heap.c` | tas et ramasse-miettes (marquage, balayage paresseux) |
-| `src/native.c` | méthodes natives |
-| `lib/` | java.lang, java.util, streams, java.util.concurrent |
+| `src/class.c` | reads .class files, lays out fields, builds vtables |
+| `src/translate.c` | stack bytecode to register code; lambdas |
+| `src/interp.c` | interpreter, exceptions, green threads |
+| `src/jit.c` | x86-64 machine code: liveness, register coloring, inlining of small methods |
+| `src/heap.c` | heap and garbage collector (mark, lazy sweep) |
+| `src/zip.c` | DEFLATE, .jar files, embedded library |
+| `src/native.c` | native methods |
+| `lib/` | java.lang, java.util, streams, java.util.concurrent, java.io |
 
-Idée centrale : les cadres d'appel Java vivent sur une pile à part, jamais sur la pile C.
-Le JIT peut donc rendre la main à l'interpréteur à n'importe quelle instruction, et changer de thread revient à changer de pointeur.
+Key idea: Java call frames live on their own stack, never on the C stack.
+The JIT can therefore hand control back to the interpreter at any instruction, and switching threads is just switching a pointer.
 
-## Limites
+## Performance
 
-- JIT : Linux x86-64 uniquement. Ailleurs, et en WebAssembly, interpréteur seul.
-- Threads verts : ils alternent sur un seul coeur, pas de calcul parallèle.
-- Bibliothèque réduite : pas de réseau, réflexion, BigInteger/BigDecimal, java.time, ni expressions régulières complètes (`split` gère les cas simples).
-- `TreeMap.headMap/tailMap/subMap` renvoient des copies, pas des vues.
-- Pas de vérificateur de bytecode : ne pas exécuter de .class non fiables.
-- Fichiers : lecture en flux et `File` / `Path` seulement pour l'instant ; écriture, `Files`, BigInteger, regex et réseau en cours.
-
-## Performances
-
-Millisecondes, `make bench`, Linux x86-64, comparé à HotSpot (Java 21) :
+Milliseconds, `make bench`, Linux x86-64, compared with HotSpot (Java 21):
 
 | Test | mjvm | HotSpot |
 |---|---|---|
 | fib(38) | 147 | 122 |
-| crible | 152 | 129 |
+| sieve | 152 | 129 |
 | nbody | 53 | 57 |
 | mandelbrot | 79 | 75 |
 | matrices | 39 | 26 |
 | lcg % | 63 | 42 |
-| arbres/GC | 69 | 72 |
+| trees/GC | 69 | 72 |
 | HashMap | 38 | 53 |
-| chaînes | 49 | 62 |
+| strings | 49 | 62 |
 | lambdas | 40 | 97 |
-| tri | 171 | 211 |
+| sort | 171 | 211 |
 | streams | 40 | 10 |
 
-Une seule machine, temps de chauffe des deux JIT inclus : ordre de grandeur, pas un verdict.
+One machine, warm-up included for both JITs: an order of magnitude, not a verdict.
+
+## Testing
+
+`make test` compares the output of each test program with HotSpot, with and without the JIT.
+`make fuzz` generates random Java programs and compares JIT, interpreter and HotSpot.
+
+## Limitations
+
+- JIT: Linux x86-64 only. Everywhere else, including WebAssembly, only the interpreter runs.
+- Green threads: they take turns on a single core, so there is no parallel computation.
+- Reduced library: no reflection, java.time or networking yet.
+- `TreeMap.headMap/tailMap/subMap` return copies, not views.
+- No bytecode verifier: do not run untrusted .class files.
+
+Code comments are in French.
