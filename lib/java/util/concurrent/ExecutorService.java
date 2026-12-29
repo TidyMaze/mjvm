@@ -1,0 +1,3 @@
+package java.util.concurrent;
+import java.util.*;
+public interface ExecutorService extends Executor, AutoCloseable { void shutdown(); List<Runnable> shutdownNow(); boolean isShutdown(); boolean isTerminated(); boolean awaitTermination(long t, TimeUnit u) throws InterruptedException; <T> Future<T> submit(Callable<T> c); Future<?> submit(Runnable r); <T> Future<T> submit(Runnable r, T v); <T> List<Future<T>> invokeAll(Collection<? extends Callable<T>> c) throws InterruptedException; default void close() { shutdown(); try { awaitTermination(1, TimeUnit.DAYS); } catch (InterruptedException e) {} } }

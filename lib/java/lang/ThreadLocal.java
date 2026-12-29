@@ -1,0 +1,3 @@
+package java.lang;
+public class ThreadLocal<T> { private java.util.function.Supplier<? extends T> s; public static <S> ThreadLocal<S> withInitial(java.util.function.Supplier<? extends S> s) { ThreadLocal<S> t = new ThreadLocal<>(); t.s = s; return t; } protected T initialValue() { return s == null ? null : s.get(); }
+  public T get() { Thread t = Thread.currentThread(); if (t.locals == null) t.locals = new java.util.HashMap<>(); if (!t.locals.containsKey(this)) t.locals.put(this, initialValue()); return (T) t.locals.get(this); } public void set(T v) { get(); Thread.currentThread().locals.put(this, v); } public void remove() { Thread t = Thread.currentThread(); if (t.locals != null) t.locals.remove(this); } }

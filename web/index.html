@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>Mini JVM navigateur</title>
+<meta name="claude:search" content="Une petite machine virtuelle Java écrite en C et compilée en WebAssembly. On choisit un programme Java d'exemple, on lit son code, on le lance et on voit sa sortie dans un grand écran noir. On peut aussi charger ses propres fichiers .class. Autres noms : JVM dans le navigateur, bac à sable Java.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--ink:light-dark(#0c0e10,#eef1f3);--panel:light-dark(#fff,#23282d);--red:light-dark(#c81d10,#ff5a4c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:24px max(4vw,16px) 48px}
+h1,h2{font:600 clamp(32px,5vw,48px)/1.05 "Inter Tight",Inter,sans-serif;margin:0}h2{font-size:24px;margin-bottom:12px}
+p{max-width:68ch;margin:10px 0 18px}
+button,label.f{font:600 16px Inter,sans-serif;min-height:44px;padding:0 16px;border:0;border-radius:4px;background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+#go{background:#c81d10;color:#fff;min-width:110px;justify-content:center}
+:focus-visible,label.f:focus-within{outline:3px solid var(--red);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+pre{margin:0;overflow:auto;font:14px/1.45 "JetBrains Mono",ui-monospace,monospace;tab-size:4}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body><main>
+<style>
+#duo{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;align-items:stretch}
+#ecran{background:#050607;border-radius:6px;display:flex;flex-direction:column;height:min(560px,72vh)}
+#out{flex:1;color:#f2f4f5;padding:16px;font-size:14px;line-height:1.4;white-space:pre-wrap;overflow-wrap:anywhere}
+#out.grille{font-size:clamp(7px,1.35vw,14px);line-height:1.3;white-space:pre}
+#out i{font-style:normal;color:#ff8a7e}
+#etat{color:#c3cad0;padding:10px 16px;border-top:1px solid #2b3036;font-size:14px;display:flex;justify-content:space-between;gap:12px}
+#src{background:var(--panel);border-radius:6px;padding:16px;height:min(560px,72vh);font-size:13px}
+@media(max-width:760px){#duo{grid-template-columns:minmax(0,1fr)}#ecran{height:400px}#out{font-size:13px}#out.grille{font-size:clamp(7px,2.35vw,14px)}#src{height:auto;max-height:420px}}
+</style>
+<h1>Mini JVM</h1>
+<p>Une machine virtuelle Java écrite de zéro en C. Elle tourne ici, dans ton navigateur, sans serveur. Choisis un programme et lance-le.</p>
+<div class="row" id="choix"></div>
+<div class="row"><button id="go" disabled>Lancer</button><label class="f">Ouvrir mes .class<input id="fic" type="file" accept=".class" multiple style="position:absolute;opacity:0;width:1px"></label></div>
+<div id="duo"><div id="ecran"><pre id="out" tabindex="0" aria-label="Sortie du programme"></pre><div id="etat"><span id="msg">Chargement de la JVM…</span><span id="tps"></span></div></div>
+<pre id="src" tabindex="0" aria-label="Code source"></pre></div>
+<style>#chem{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;list-style:none;margin:0;padding:0}#chem li{background:var(--panel);border-radius:6px;padding:16px}#chem b{display:block;font-size:18px;margin-bottom:4px}section{margin-top:40px}</style>
+<section><h2>De ton .class au résultat</h2><ol id="chem">
+<li><b>Charger</b>La JVM lit le bytecode, le code compact produit par javac.</li>
+<li><b>Traduire</b>Le bytecode à pile devient un code à registres, plus court à exécuter.</li>
+<li><b>Exécuter</b>Un interpréteur avance instruction par instruction. La version Linux ajoute un JIT, qui produit du code machine.</li>
+<li><b>Nettoyer</b>Le ramasse-miettes récupère la mémoire des objets devenus inutiles.</li></ol>
+<p style="margin-top:18px">Pour tes fichiers : compile avec <code>javac MonProg.java</code>, puis ouvre tous les .class produits, y compris ceux avec un $. La bibliothèque Java est réduite : collections, streams, threads et formatage, mais ni fichiers, ni réseau, ni expressions régulières complètes.</p></section>
+</main>
+<script src="mjvm.js"></script><script src="data.js"></script>
+<script>{
+const $=i=>document.getElementById(i),un=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const noms={Vie:'Jeu de la vie',Fractale:'Fractale',Usine:'Threads',Moderne:'Java 21',Vitesse:'Vitesse'};
+let run,cur='Vie',arc=un(DEMOS),stop=null,mien=null;
+$('choix').innerHTML=Object.entries(noms).map(([k,v])=>`<button data-k="${k}">${v}</button>`).join('');
+function choisir(k){cur=k;mien=null;for(const b of $('choix').children)b.setAttribute('aria-pressed',b.dataset.k===k);$('src').textContent=SRC[k];}
+function ecrire(s,err){const o=$('out'),f=s.lastIndexOf('\f');if(f>=0){o.textContent='';s=s.slice(f+1);}if(err){const i=document.createElement('i');i.textContent=s;o.append(i);}else o.append(s);while(o.childNodes.length>3000)o.firstChild.remove();o.scrollTop=o.scrollHeight;}
+function lancer(){if(stop){stop();return;}
+ $('out').textContent='';$('out').className=!mien&&/Vie|Fractale/.test(cur)?'grille':'';$('go').textContent='Arrêter';$('msg').textContent='En cours';$('tps').textContent='';const t=performance.now();
+ stop=run(mien?mien.arc:arc,mien?mien.cls:cur,{out:s=>ecrire(s),err:s=>ecrire(s,1),done(c,ex){stop=null;$('go').textContent='Lancer';$('msg').textContent=c===130?'Arrêté':c?'Terminé avec une erreur (code '+c+')':'Terminé';$('tps').textContent=Math.round(performance.now()-t)+' ms, '+(ex?ex.vm_gcs():0)+' GC';}});}
+// nom de la classe et présence d'un main, lus dans le fichier .class
+function lire(b){const d=new DataView(b.buffer,b.byteOffset,b.length);if(b.length<10||d.getUint32(0)!==0xCAFEBABE)throw 0;let p=10,n=d.getUint16(8),u={},c={};for(let i=1;i<n;i++){const t=b[p++];if(t===1){const l=d.getUint16(p);u[i]=new TextDecoder().decode(b.subarray(p+2,p+2+l));p+=2+l;}else if(t===7){c[i]=d.getUint16(p);p+=2;}else if([8,16,19,20].includes(t))p+=2;else if(t===15)p+=3;else{p+=4;if(t===5||t===6){p+=4;i++;}}}const v=Object.values(u);return{nom:u[c[d.getUint16(p+2)]],main:v.includes('main')&&v.includes('([Ljava/lang/String;)V')};}
+$('fic').addEventListener('change',async e=>{const parts=[],cls=[];try{for(const f of e.target.files){const b=new Uint8Array(await f.arrayBuffer()),x=lire(b),n=new TextEncoder().encode(x.nom),h=new Uint8Array(10+n.length),d=new DataView(h.buffer);d.setUint16(0,n.length);h.set(n,2);d.setUint32(2+n.length,b.length);d.setUint32(6+n.length,b.length);parts.push(h,b);cls.push(x);}}catch{$('msg').textContent='Ce fichier n’est pas un .class valide';return;}
+ if(!cls.length)return;const m=cls.find(x=>x.main);if(!m){$('msg').textContent='Aucune méthode main trouvée';return;}
+ mien={arc:new Uint8Array(await new Blob(parts).arrayBuffer()),cls:m.nom};for(const b of $('choix').children)b.setAttribute('aria-pressed',false);$('src').textContent='Fichiers chargés :\n'+cls.map(x=>'  '+x.nom).join('\n')+'\n\nClasse lancée : '+m.nom;e.target.value='';if(run&&!stop)lancer();});
+$('choix').addEventListener('click',e=>{const k=e.target.dataset.k;if(!k)return;choisir(k);if(stop){stop();const w=setInterval(()=>{if(!stop){clearInterval(w);lancer();}},20);}else if(run)lancer();});
+$('go').addEventListener('click',lancer);choisir('Vie');
+mjvm(un(WASM)).then(r=>{run=r;$('go').disabled=false;lancer();}).catch(e=>{$('msg').textContent='WebAssembly indisponible : '+e.message;});
+}</script></body></html>

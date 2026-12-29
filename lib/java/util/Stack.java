@@ -1,0 +1,2 @@
+package java.util;
+public class Stack<E> extends Vector<E> { public E push(E e) { add(e); return e; } public E pop() { if (isEmpty()) throw new EmptyStackException(); return remove(size() - 1); } public E peek() { if (isEmpty()) throw new EmptyStackException(); return get(size() - 1); } public boolean empty() { return isEmpty(); } public int search(Object o) { int i = lastIndexOf(o); return i < 0 ? -1 : size() - i; } }

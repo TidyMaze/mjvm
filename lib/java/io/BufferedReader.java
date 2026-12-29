@@ -1,0 +1,2 @@
+package java.io;
+public class BufferedReader extends Reader { private final Reader r; public BufferedReader(Reader r) { this.r = r; } public int read() throws IOException { return r.read(); } public String readLine() throws IOException { byte[] b = new byte[80]; int n = 0, c; while ((c = r.read()) >= 0 && c != '\n') { if (c == '\r') continue; if (n == b.length) b = java.util.Arrays.copyOf(b, n * 2); b[n++] = (byte) c; } return c < 0 && n == 0 ? null : new String(java.util.Arrays.copyOf(b, n)); } }

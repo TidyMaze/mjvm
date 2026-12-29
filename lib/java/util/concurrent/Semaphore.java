@@ -1,0 +1,2 @@
+package java.util.concurrent;
+public class Semaphore { private int n; public Semaphore(int n) { this.n = n; } public Semaphore(int n, boolean f) { this.n = n; } public synchronized void acquire() throws InterruptedException { while (n <= 0) wait(); n--; } public synchronized boolean tryAcquire() { if (n <= 0) return false; n--; return true; } public synchronized void release() { n++; notify(); } public synchronized int availablePermits() { return n; } }

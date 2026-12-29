@@ -1,0 +1,3 @@
+package java.util;
+public class HashSet<E> extends AbstractSet<E> implements Cloneable, java.io.Serializable { final Map<E, Object> m; HashSet(Map<E, Object> m) { this.m = m; } public HashSet() { m = new HashMap<>(); } public HashSet(int c) { m = new HashMap<>(c); } public HashSet(Collection<? extends E> c) { m = new HashMap<>(Math.max((int) (c.size() / .75f) + 1, 16)); addAll(c); }
+  public int size() { return m.size(); } public boolean contains(Object o) { return m.containsKey(o); } public boolean add(E e) { return m.put(e, Boolean.TRUE) == null; } public boolean remove(Object o) { return m.remove(o) != null; } public void clear() { m.clear(); } public Iterator<E> iterator() { return m.keySet().iterator(); } public Object clone() { return new HashSet<>(this); } }

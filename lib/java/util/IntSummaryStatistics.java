@@ -1,0 +1,2 @@
+package java.util;
+public class IntSummaryStatistics { long n, s; int a = Integer.MAX_VALUE, b = Integer.MIN_VALUE; public void accept(int v) { n++; s += v; a = Math.min(a, v); b = Math.max(b, v); } public long getCount() { return n; } public long getSum() { return s; } public int getMin() { return a; } public int getMax() { return b; } public double getAverage() { return n == 0 ? 0 : (double) s / n; } public String toString() { return String.format("IntSummaryStatistics{count=%d, sum=%d, min=%d, average=%f, max=%d}", n, s, a, getAverage(), b); } }

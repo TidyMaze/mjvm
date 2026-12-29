@@ -1,0 +1,2 @@
+package java.util;
+public final class OptionalLong { final boolean p; final long v; OptionalLong(boolean p, long v) { this.p = p; this.v = v; } public static OptionalLong of(long v) { return new OptionalLong(true, v); } public static OptionalLong empty() { return new OptionalLong(false, 0); } public long getAsLong() { if (!p) throw new NoSuchElementException("No value present"); return v; } public long orElse(long d) { return p ? v : d; } public boolean isPresent() { return p; } public String toString() { return p ? "OptionalLong[" + v + "]" : "OptionalLong.empty"; } }
