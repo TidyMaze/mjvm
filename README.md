@@ -120,7 +120,6 @@ make site        # demo page, in out/site
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
 - [x] Rewritten from C to Rust, at about the same speed
-- [ ] Step-by-step visualizer: bytecode, registers, heap and GC, live
 
 ## ⚠️ What it is not
 
