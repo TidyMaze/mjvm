@@ -68,3 +68,7 @@ One machine, warm-up included for both JITs: an order of magnitude, not a verdic
 - No bytecode verifier: do not run untrusted .class files.
 
 Code comments are in French.
+
+## License
+
+MIT, see `LICENSE`.
