@@ -15,6 +15,13 @@ out/lib.c: $(LIB) $(HTTP) tools/Pack.java
 out/mjvm.wasm: src/*.c src/jvm.h out/lib.c
 	python3 -m ziglang cc -target wasm32-wasi -mexec-model=reactor -O3 -s -fwrapv -fno-strict-aliasing -Wl,--export=vm_alloc,--export=vm_start,--export=vm_step,--export=vm_gcs,--export-table,--growable-table,--stack,1048576 src/*.c out/lib.c -o $@
 wasm: out/mjvm.wasm
+# Rust port in progress: see rust/README.md
+out/lib.bin: out/lib.c
+	java tools/Pack.java out/lib $@
+rust: out/lib.bin
+	cd rust && cargo build --release
+test-rust: rust
+	tests/run.sh rust/target/release/mjvm && tests/run.sh rust/target/release/mjvm -Xint
 test: out/mjvm
 	tests/run.sh out/mjvm && tests/run.sh out/mjvm -Xint
 fuzz: out/mjvm
@@ -23,4 +30,4 @@ bench: out/mjvm
 	bench/run.sh
 clean:
 	rm -rf out
-.PHONY: wasm test fuzz bench clean
+.PHONY: rust test-rust wasm test fuzz bench clean

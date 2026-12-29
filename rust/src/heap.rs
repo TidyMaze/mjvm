@@ -1,0 +1,280 @@
+//! Heap: 64 KB blocks, one size class per block. Bump allocation, mark, lazy sweep.
+//! Objects never move, so roots found in Java frames can be treated conservatively.
+
+use crate::class;
+use crate::vm::*;
+use std::ptr::{null_mut, write_bytes};
+
+const BLOCK: usize = 65536;
+const MAX_SMALL: usize = 32768;
+/// Least amount allocated between two collections.
+const MIN_GC: u64 = 24 << 20;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Free, Small, Large, Tail }
+
+#[derive(Clone, Copy)]
+struct Block {
+    size: u32, // small: bytes per object; large: number of blocks
+    live: u32,
+    kind: Kind,
+    class: u8,
+    swept: bool,
+}
+const FREE: Block = Block { size: 0, live: 0, kind: Kind::Free, class: 0, swept: false };
+
+struct Heap {
+    base: *mut u8,
+    blocks: Vec<Block>,
+    /// Blocks below this index have been used and may be dirty.
+    high: usize,
+    rover: usize,
+    sizes: Vec<u32>,
+    class_of: Vec<u8>, // by size / 16
+    /// Next block to sweep, per size class.
+    sweep: [usize; NSC],
+    roots: Vec<*mut Obj>,
+    marks: Vec<*mut Obj>,
+    live_bytes: u64,
+}
+static HEAP: Global<Heap> = Global::new(Heap {
+    base: null_mut(), blocks: Vec::new(), high: 0, rover: 0, sizes: Vec::new(), class_of: Vec::new(),
+    sweep: [0; NSC], roots: Vec::new(), marks: Vec::new(), live_bytes: 0,
+});
+
+pub fn init(max: u64) {
+    unsafe {
+        let h = HEAP.get();
+        let n = max as usize / BLOCK;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let p = libc::mmap(null_mut(), (n + 1) * BLOCK, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0);
+        if p == libc::MAP_FAILED { crate::fatal("cannot reserve the heap"); }
+        h.base = (p as *mut u8).add(p.align_offset(BLOCK));
+        h.blocks = vec![FREE; n];
+        h.sizes = (1..=32).map(|i| i * 16).collect();
+        for n in (2..=100).rev() {
+            let s = (BLOCK as u32 / n) & !15;
+            if s > h.sizes[h.sizes.len() - 1] * 9 / 8 && s as usize <= MAX_SMALL { h.sizes.push(s); }
+        }
+        h.class_of = (0..=MAX_SMALL / 16).map(|i| h.sizes.partition_point(|&s| (s as usize) < i * 16) as u8).collect();
+        vm.gclimit = MIN_GC;
+    }
+}
+
+/// Size class for an object size; also used by the JIT for inline allocation.
+#[no_mangle]
+pub unsafe extern "C" fn sizeclass(size: u32, rounded: *mut u32) -> i32 {
+    let h = HEAP.get();
+    let c = h.class_of[size.div_ceil(16) as usize] as usize;
+    *rounded = h.sizes[c];
+    c as i32
+}
+
+/// Marked by the last collection, or allocated since.
+unsafe fn is_live(o: *mut Obj) -> bool { !(*o).cls.is_null() && (*o).lw & 1 == vm.epoch }
+
+impl Heap {
+    unsafe fn block_ptr(&self, i: usize) -> *mut u8 { self.base.add(i * BLOCK) }
+
+    /// Finds `n` contiguous free blocks and zeroes them.
+    unsafe fn take_blocks(&mut self, n: usize) -> Option<usize> {
+        for from in [self.rover, 0] {
+            let mut run = 0;
+            for i in from..self.blocks.len() {
+                run = if self.blocks[i].kind == Kind::Free { run + 1 } else { 0 };
+                if run < n { continue; }
+                let start = i + 1 - n;
+                self.rover = i + 1;
+                if start < self.high { write_bytes(self.block_ptr(start), 0, ((i + 1).min(self.high) - start) * BLOCK); }
+                self.high = self.high.max(i + 1);
+                return Some(start);
+            }
+        }
+        None
+    }
+
+    /// First unswept block of a size class at or after `i`.
+    fn unswept(&self, c: usize, mut i: usize) -> usize {
+        while i < self.high && !(self.blocks[i].kind == Kind::Small && self.blocks[i].class as usize == c && !self.blocks[i].swept) { i += 1; }
+        i
+    }
+
+    /// Makes `vm.run[c]` point at the next stretch of free cells.
+    unsafe fn next_run(&mut self, c: usize) -> bool {
+        let r = &mut vm.run[c];
+        let size = self.sizes[c] as usize;
+        let cells = BLOCK / size * size;
+        loop {
+            let mut p = r.end;
+            while p < r.bend && is_live(p as *mut Obj) { p = p.add(size); }
+            if p < r.bend {
+                let mut q = p;
+                while q < r.bend && !is_live(q as *mut Obj) { q = q.add(size); }
+                let len = q.offset_from(p) as usize;
+                write_bytes(p, 0, len);
+                r.cur = p;
+                r.end = q;
+                vm.gcbytes += len as u64;
+                return true;
+            }
+            let i = self.unswept(c, self.sweep[c]);
+            self.sweep[c] = i;
+            if i < self.high {
+                self.blocks[i].swept = true;
+                r.cur = self.block_ptr(i);
+                r.end = r.cur;
+                r.bend = r.cur.add(cells);
+                continue;
+            }
+            let Some(b) = self.take_blocks(1) else { return false };
+            self.blocks[b] = Block { size: size as u32, live: 0, kind: Kind::Small, class: c as u8, swept: true };
+            r.cur = self.block_ptr(b);
+            r.end = r.cur.add(cells);
+            r.bend = r.end;
+            vm.gcbytes += BLOCK as u64;
+            return true;
+        }
+    }
+
+    unsafe fn mark(&mut self, o: *mut Obj) {
+        if o.is_null() || (*o).lw & 1 == vm.epoch { return; }
+        (*o).lw ^= 1;
+        let b = &mut self.blocks[(o as usize - self.base as usize) / BLOCK];
+        b.live += 1;
+        self.live_bytes += if b.kind == Kind::Small { b.size as u64 } else { b.size as u64 * BLOCK as u64 };
+        if (*(*o).cls).kind != 0 { self.marks.push(o); }
+    }
+
+    unsafe fn drain(&mut self) {
+        while let Some(o) = self.marks.pop() {
+            let k = (*o).cls;
+            if (*k).kind == 2 {
+                for &e in Obj::slice::<*mut Obj>(o).iter() { self.mark(e); }
+            } else {
+                for &off in slice((*k).refs, (*k).nrefs).iter() { self.mark(*Obj::field::<*mut Obj>(o, off)); }
+            }
+        }
+    }
+
+    /// Marks a frame slot if it holds the exact address of an allocated object.
+    unsafe fn mark_slot(&mut self, v: Val) {
+        let (p, base) = (v.u as usize, self.base as usize);
+        if p < base || p >= base + self.high * BLOCK || p & 15 != 0 { return; }
+        let (b, off) = (self.blocks[(p - base) / BLOCK], (p - base) % BLOCK);
+        let valid = match b.kind {
+            Kind::Small => off % b.size as usize == 0 && off + b.size as usize <= BLOCK,
+            Kind::Large => off == 0,
+            _ => false,
+        };
+        if valid && !(*(p as *mut Obj)).cls.is_null() { self.mark(p as *mut Obj); }
+    }
+
+    /// Clears the class of every dead cell not reached by the lazy sweep yet.
+    unsafe fn finish_sweep(&mut self) {
+        for c in 0..self.sizes.len() {
+            let size = self.sizes[c] as usize;
+            let (mut p, mut end) = (vm.run[c].end, vm.run[c].bend);
+            let mut i = self.sweep[c];
+            loop {
+                while p < end {
+                    if !is_live(p as *mut Obj) { (*(p as *mut Obj)).cls = null_mut(); }
+                    p = p.add(size);
+                }
+                i = self.unswept(c, i);
+                if i >= self.high { break; }
+                p = self.block_ptr(i);
+                end = p.add(BLOCK / size * size);
+                i += 1;
+            }
+            vm.run[c] = Run { cur: null_mut(), end: null_mut(), bend: null_mut() };
+            self.sweep[c] = 0;
+        }
+    }
+
+    unsafe fn collect(&mut self) {
+        self.finish_sweep();
+        for b in &mut self.blocks[..self.high] { b.live = 0; }
+        vm.epoch ^= 1;
+        vm.gcs += 1;
+        self.live_bytes = 0;
+
+        for i in 0..self.roots.len() { self.mark(self.roots[i]); }
+        class::for_each_root(|o| self.mark(o));
+        self.mark(vm.exc);
+        let mut t = vm.threads;
+        while !t.is_null() {
+            for o in [(*t).obj, (*t).exc, (*t).wobj] { self.mark(o); }
+            if (*t).state != T_DEAD {
+                let m = frame_method((*t).r);
+                let end = (*t).r.add((*m).nregs.max((*m).nslots) as usize);
+                let mut p = (*t).stack;
+                while p < end { self.mark_slot(*p); p = p.add(1); }
+                self.drain();
+            }
+            t = (*t).next;
+        }
+        self.drain();
+
+        // Blocks without survivors go back to the pool at once, the others wait for the lazy sweep.
+        let mut i = 0;
+        while i < self.high {
+            let b = self.blocks[i];
+            match b.kind {
+                Kind::Small if b.live > 0 => self.blocks[i].swept = false,
+                Kind::Small => self.blocks[i] = FREE,
+                Kind::Large if b.live == 0 => {
+                    self.blocks[i..i + b.size as usize].fill(FREE);
+                    i += b.size as usize - 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        self.rover = 0;
+        vm.gcbytes = 0;
+        vm.gclimit = self.live_bytes.max(MIN_GC);
+        if vm.trace != 0 { eprintln!("[gc {}] live {} KB", vm.gcs, self.live_bytes >> 10); }
+    }
+}
+
+/// Allocates a zeroed object, or returns null when the heap is full.
+/// Never collects: only the interpreter does, at points where every root is in a frame.
+#[no_mangle]
+pub unsafe extern "C" fn alloc(k: *mut Class, size: u32) -> *mut Obj {
+    let h = HEAP.get();
+    let o;
+    if size as usize <= MAX_SMALL {
+        let c = *h.class_of.get_unchecked(size.div_ceil(16) as usize) as usize;
+        let r = &mut vm.run[c];
+        if r.cur >= r.end && !h.next_run(c) { return null_mut(); }
+        o = r.cur as *mut Obj;
+        r.cur = r.cur.add(*h.sizes.get_unchecked(c) as usize);
+    } else {
+        let n = (size as usize).div_ceil(BLOCK);
+        let Some(b) = h.take_blocks(n) else { return null_mut() };
+        h.blocks[b..b + n].fill(Block { kind: Kind::Tail, ..FREE });
+        h.blocks[b] = Block { size: n as u32, live: 0, kind: Kind::Large, class: 0, swept: true };
+        o = h.block_ptr(b) as *mut Obj;
+        vm.gcbytes += (n * BLOCK) as u64;
+    }
+    (*o).cls = k;
+    (*o).lw = vm.epoch;
+    o
+}
+
+/// Allocates an array. `acls` is the array class, not the element class.
+#[no_mangle]
+pub unsafe extern "C" fn newarr(acls: *mut Class, n: i32) -> *mut Obj {
+    let size = DATA as u64 + ((n as u32 as u64) << (*acls).eshift);
+    if size > 0xF000_0000 { return null_mut(); }
+    let o = alloc(acls, size as u32);
+    if !o.is_null() { (*o).len = n as u32; }
+    o
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gc() { HEAP.get().collect(); }
+
+/// Keeps an object alive forever.
+#[no_mangle]
+pub unsafe extern "C" fn addroot(o: *mut Obj) { HEAP.get().roots.push(o); }
