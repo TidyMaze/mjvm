@@ -1,5 +1,4 @@
-//! Data structures shared with the C parts and with JIT-compiled code.
-//! Layouts must match `src/jvm.h` exactly: the JIT hard-codes field offsets.
+//! Data structures. Those that JIT-compiled code reads have a C layout, so that their offsets are known.
 #![allow(dead_code)]
 
 use std::cell::UnsafeCell;
@@ -296,7 +295,6 @@ pub struct VM {
 }
 
 /// The VM state. Java threads are green: a single OS thread ever touches it.
-#[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut vm: VM = VM {
     limit: null_mut(), r: null_mut(), pc: null_mut(), ret: Val::ZERO, sp: null_mut(), jsp: null_mut(),
@@ -319,10 +317,8 @@ impl<T> Global<T> {
 }
 
 /// Entry points of methods that are not compiled, and of native methods. Set by the JIT.
-#[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut jstub_enter: *mut u8 = null_mut();
-#[no_mangle]
 #[allow(non_upper_case_globals)]
 pub static mut jstub_native: *mut u8 = null_mut();
 

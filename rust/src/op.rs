@@ -2,50 +2,39 @@
 //!
 //! Each format string says what the operands `a`, `b`, `c` are: `d` written, `u` read, `-` not a register.
 
-use std::ffi::c_char;
-
 macro_rules! ops {
     ($($name:ident $format:literal,)*) => {
         #[repr(u16)]
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-        // Many are only reached through `plus`, or used by the JIT.
+        // Many are only reached through `plus`, or unused on some targets.
         #[allow(non_camel_case_types, clippy::upper_case_acronyms, dead_code)]
         pub enum Op { $($name),* }
         const COUNT: usize = [$($format),*].len();
-        /// NUL-terminated tables for the C parts.
-        #[no_mangle]
-        #[allow(non_upper_case_globals)]
-        pub static opfmt: [CText; COUNT] = [$(CText(concat!($format, "\0").as_ptr().cast())),*];
-        #[no_mangle]
-        #[allow(non_upper_case_globals)]
-        pub static opname: [CText; COUNT] = [$(CText(concat!(stringify!($name), "\0").as_ptr().cast())),*];
+        const FORMATS: [&[u8; 3]; COUNT] = [$($format),*];
     };
 }
-#[repr(transparent)]
-pub struct CText(#[allow(dead_code)] *const c_char);
-unsafe impl Sync for CText {}
 
 // Kept in this order: families are addressed as "first op + index", and everything from
 // RGETF on is unresolved, meaning it rewrites itself the first time it runs.
 ops! {
-    NOP "---", MOV "du-", LDC "d--", IADD "duu", ISUB "duu", IMUL "duu", IDIV "duu", IREM "duu", ISHL "duu", ISHR "duu", IUSHR "duu", IAND "duu",
-    IOR "duu", IXOR "duu", LADD "duu", LSUB "duu", LMUL "duu", LDIV "duu", LREM "duu", LSHL "duu", LSHR "duu", LUSHR "duu", LAND "duu", LOR "duu",
-    LXOR "duu", IADDI "du-", ISUBI "du-", IMULI "du-", IDIVI "du-", IREMI "du-", ISHLI "du-", ISHRI "du-", IUSHRI "du-", IANDI "du-", IORI "du-",
-    IXORI "du-", LADDI "du-", LSUBI "du-", LMULI "du-", LDIVI "du-", LREMI "du-", LSHLI "du-", LSHRI "du-", LUSHRI "du-", LANDI "du-", LORI "du-",
-    LXORI "du-", FADD "duu", FSUB "duu", FMUL "duu", FDIV "duu", FREM "duu", DADD "duu", DSUB "duu", DMUL "duu", DDIV "duu", DREM "duu", INEG "du-",
-    LNEG "du-", FNEG "du-", DNEG "du-", DSQRT "du-", I2L "du-", I2F "du-", I2D "du-", L2I "du-", L2F "du-", L2D "du-", F2I "du-", F2L "du-",
-    F2D "du-", D2I "du-", D2L "du-", D2F "du-", I2B "du-", I2C "du-", I2S "du-", LCMP "duu", FCMPL "duu", FCMPG "duu", DCMPL "duu", DCMPG "duu",
-    IJEQ "uu-", IJNE "uu-", IJLT "uu-", IJGE "uu-", IJGT "uu-", IJLE "uu-", IJEQI "u--", IJNEI "u--", IJLTI "u--", IJGEI "u--", IJGTI "u--",
-    IJLEI "u--", LJEQ "uu-", LJNE "uu-", LJLT "uu-", LJGE "uu-", LJGT "uu-", LJLE "uu-", LJEQI "u--", LJNEI "u--", LJLTI "u--", LJGEI "u--",
-    LJGTI "u--", LJLEI "u--", FJLT "uu-", FJNLT "uu-", FJLE "uu-", FJNLE "uu-", FJEQ "uu-", FJNE "uu-", DJLT "uu-", DJNLT "uu-", DJLE "uu-",
-    DJNLE "uu-", DJEQ "uu-", DJNE "uu-", AJEQ "uu-", AJNE "uu-", AJNULL "u--", AJNNULL "u--", JMP "---", TSWITCH "u--", LSWITCH "u--", ARRLEN "du-",
-    ALD_B "duu", ALD_C "duu", ALD_S "duu", ALD_I "duu", ALD_J "duu", ALD_F "duu", ALD_D "duu", ALD_A "duu", AST_B "uuu", AST_C "uuu", AST_S "uuu",
-    AST_I "uuu", AST_J "uuu", AST_F "uuu", AST_D "uuu", AST_A "uuu", GETF_B "du-", GETF_C "du-", GETF_S "du-", GETF_I "du-", GETF_J "du-",
-    GETF_F "du-", GETF_D "du-", GETF_A "du-", PUTF_B "uu-", PUTF_C "uu-", PUTF_S "uu-", PUTF_I "uu-", PUTF_J "uu-", PUTF_F "uu-", PUTF_D "uu-",
-    PUTF_A "uu-", GETS "d--", PUTS "u--", NEW "d--", NEWARR "du-", CAST "u--", INST "du-", INVS "d--", INVSP "d--", INVV "d--", INVI "d--",
-    MKLAM "d--", CONCAT "d--", MULTI "d--", TYPESW "duu", RET "---", RETV "u--", THROW "u--", MONIN "u--", MONOUT "u--", SYNCIN "---", SYNCOUT "---",
-    CLDONE "---", THEND "---", GCHK "u--", GUARD "u--", GUARDV "u--", RGETF "du-", RPUTF "uu-", RGETS "d--", RPUTS "u--", RNEW "d--", RNEWARR "du-",
-    RCAST "u--", RINST "du-", RINV "d--", INVSC "d--", RINDY "d--", RMULTI "d--", RCLS "d--",
+    NOP b"---", MOV b"du-", LDC b"d--", IADD b"duu", ISUB b"duu", IMUL b"duu", IDIV b"duu", IREM b"duu", ISHL b"duu", ISHR b"duu", IUSHR b"duu", IAND b"duu",
+    IOR b"duu", IXOR b"duu", LADD b"duu", LSUB b"duu", LMUL b"duu", LDIV b"duu", LREM b"duu", LSHL b"duu", LSHR b"duu", LUSHR b"duu", LAND b"duu", LOR b"duu",
+    LXOR b"duu", IADDI b"du-", ISUBI b"du-", IMULI b"du-", IDIVI b"du-", IREMI b"du-", ISHLI b"du-", ISHRI b"du-", IUSHRI b"du-", IANDI b"du-", IORI b"du-",
+    IXORI b"du-", LADDI b"du-", LSUBI b"du-", LMULI b"du-", LDIVI b"du-", LREMI b"du-", LSHLI b"du-", LSHRI b"du-", LUSHRI b"du-", LANDI b"du-", LORI b"du-",
+    LXORI b"du-", FADD b"duu", FSUB b"duu", FMUL b"duu", FDIV b"duu", FREM b"duu", DADD b"duu", DSUB b"duu", DMUL b"duu", DDIV b"duu", DREM b"duu", INEG b"du-",
+    LNEG b"du-", FNEG b"du-", DNEG b"du-", DSQRT b"du-", I2L b"du-", I2F b"du-", I2D b"du-", L2I b"du-", L2F b"du-", L2D b"du-", F2I b"du-", F2L b"du-",
+    F2D b"du-", D2I b"du-", D2L b"du-", D2F b"du-", I2B b"du-", I2C b"du-", I2S b"du-", LCMP b"duu", FCMPL b"duu", FCMPG b"duu", DCMPL b"duu", DCMPG b"duu",
+    IJEQ b"uu-", IJNE b"uu-", IJLT b"uu-", IJGE b"uu-", IJGT b"uu-", IJLE b"uu-", IJEQI b"u--", IJNEI b"u--", IJLTI b"u--", IJGEI b"u--", IJGTI b"u--",
+    IJLEI b"u--", LJEQ b"uu-", LJNE b"uu-", LJLT b"uu-", LJGE b"uu-", LJGT b"uu-", LJLE b"uu-", LJEQI b"u--", LJNEI b"u--", LJLTI b"u--", LJGEI b"u--",
+    LJGTI b"u--", LJLEI b"u--", FJLT b"uu-", FJNLT b"uu-", FJLE b"uu-", FJNLE b"uu-", FJEQ b"uu-", FJNE b"uu-", DJLT b"uu-", DJNLT b"uu-", DJLE b"uu-",
+    DJNLE b"uu-", DJEQ b"uu-", DJNE b"uu-", AJEQ b"uu-", AJNE b"uu-", AJNULL b"u--", AJNNULL b"u--", JMP b"---", TSWITCH b"u--", LSWITCH b"u--", ARRLEN b"du-",
+    ALD_B b"duu", ALD_C b"duu", ALD_S b"duu", ALD_I b"duu", ALD_J b"duu", ALD_F b"duu", ALD_D b"duu", ALD_A b"duu", AST_B b"uuu", AST_C b"uuu", AST_S b"uuu",
+    AST_I b"uuu", AST_J b"uuu", AST_F b"uuu", AST_D b"uuu", AST_A b"uuu", GETF_B b"du-", GETF_C b"du-", GETF_S b"du-", GETF_I b"du-", GETF_J b"du-",
+    GETF_F b"du-", GETF_D b"du-", GETF_A b"du-", PUTF_B b"uu-", PUTF_C b"uu-", PUTF_S b"uu-", PUTF_I b"uu-", PUTF_J b"uu-", PUTF_F b"uu-", PUTF_D b"uu-",
+    PUTF_A b"uu-", GETS b"d--", PUTS b"u--", NEW b"d--", NEWARR b"du-", CAST b"u--", INST b"du-", INVS b"d--", INVSP b"d--", INVV b"d--", INVI b"d--",
+    MKLAM b"d--", CONCAT b"d--", MULTI b"d--", TYPESW b"duu", RET b"---", RETV b"u--", THROW b"u--", MONIN b"u--", MONOUT b"u--", SYNCIN b"---", SYNCOUT b"---",
+    CLDONE b"---", THEND b"---", GCHK b"u--", GUARD b"u--", GUARDV b"u--", RGETF b"du-", RPUTF b"uu-", RGETS b"d--", RPUTS b"u--", RNEW b"d--", RNEWARR b"du-",
+    RCAST b"u--", RINST b"du-", RINV b"d--", INVSC b"d--", RINDY b"d--", RMULTI b"d--", RCLS b"d--",
 }
 
 impl Op {
@@ -57,4 +46,11 @@ impl Op {
     }
     /// Argument registers follow in extra `Ins` slots, eight per slot.
     pub fn has_args(self) -> bool { (Op::INVS..=Op::MULTI).contains(&self) || (Op::RINV..=Op::RMULTI).contains(&self) }
+    pub fn format(self) -> &'static [u8; 3] { FORMATS[self as usize] }
+    /// Position between two ops, if it is there.
+    pub fn within(self, first: Op, last: Op) -> Option<usize> { (first..=last).contains(&self).then(|| self as usize - first as usize) }
+    /// Its payload holds a displacement. Switches have a table instead.
+    pub fn is_jump(self) -> bool { self.within(Op::IJEQ, Op::JMP).is_some() }
+    pub fn is_switch(self) -> bool { matches!(self, Op::TSWITCH | Op::LSWITCH) }
+    pub fn falls_through(self) -> bool { !(self.is_switch() || matches!(self, Op::JMP | Op::RET | Op::RETV | Op::THROW)) }
 }

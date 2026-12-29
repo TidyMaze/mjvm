@@ -66,8 +66,7 @@ unsafe fn sync_object(r: *mut Val) -> *mut Obj {
 
 /// Runs an operation too long for inline code. Returns 0 when done, or 1 with nothing changed:
 /// either an exception is pending, or the instruction must run again later (monitor taken, GC needed).
-#[no_mangle]
-pub unsafe extern "C" fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
+pub unsafe fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
     let i = &*pc;
     let (a, b, c) = (r.add(i.a as usize), r.add(i.b as usize), r.add(i.c as usize));
     let fail = |class: &str, msg: Option<&str>| { throw(class, msg); 1 };
@@ -282,6 +281,7 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     r = nr;
                     m = t;
                     pc = callee.ins;
+                    if jit::stays_cold(t) { break; }
                     match jit::on_call(t) { Some(e) => Flow::Compiled(e), None => Flow::Next }
                 }
                 Flow::NativeDone(v) => {
@@ -386,7 +386,11 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                 if $cond {
                     let d = (*pc).target();
                     pc = pc.offset(d as isize);
-                    if d <= 0 { break Flow::Backedge; } // 0: `while (true);` jumps to itself
+                    // 0: `while (true);` jumps to itself
+                    if d <= 0 {
+                        if vm.budget <= 1 || !jit::stays_cold(m) { break Flow::Backedge; }
+                        vm.budget -= 1;
+                    }
                     continue;
                 }
                 next!()

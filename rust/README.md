@@ -1,9 +1,9 @@
 # mjvm in Rust: port in progress
 
-Same architecture as the C version, moved file by file. The C files that are left are linked in by `build.rs`, so the VM works, and is tested, after every step.
+The native x86-64 VM is pure Rust, with the same architecture as the C version. The WebAssembly build is next, and still uses the C files.
 
 ```bash
-make rust        # needs cargo on top of the usual gcc and JDK 21
+make rust        # needs cargo and a JDK 21
 make test-rust
 MJVM=rust/target/release/mjvm make fuzz
 ```
@@ -17,9 +17,13 @@ MJVM=rust/target/release/mjvm make fuzz
 | `main`: command line | Rust |
 | `translate`: bytecode to register code, lambdas | Rust, building code is safe, reading classes is not |
 | `interp`, `thread`: interpreter, green threads | Rust, `unsafe` by nature |
-| `jit`: x86-64 | when to compile and how to enter: Rust. The compiler: C |
+| `ir`: inlining, shared by both compilers | Rust |
+| `asm`: x86-64 encoder | Rust, safe: every write is bounds checked |
+| `jit`, `jit_x64`: x86-64 compiler | Rust. Compiling is mostly safe, running the result is `unsafe` by nature |
 | `jit_wasm`: WebAssembly | C, not wired to the Rust build yet |
 
 A step is accepted when all tests and the fuzzer match HotSpot and no benchmark is more than 10% slower than the C version.
 
 The interpreter is one big `match` in a loop. Two LLVM options in `.cargo/config.toml` give each handler its own dispatch jump, like computed goto in C. If you set `RUSTFLAGS` yourself, copy them, or `-Xint` gets up to 80% slower.
+
+`-verbose:jit` lists compiled methods.

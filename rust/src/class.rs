@@ -203,8 +203,7 @@ unsafe fn lookup(k: *mut Class, im: *mut Method) -> *mut Method {
 }
 
 /// Same, through the inline cache of a call site. The last entry is recycled when the cache is full.
-#[no_mangle]
-pub unsafe extern "C" fn icfind(ic: *mut ICall, k: *mut Class) -> *mut Method {
+pub unsafe fn icfind(ic: *mut ICall, k: *mut Class) -> *mut Method {
     let ic = &mut *ic;
     if let Some(e) = ic.e.iter().find(|e| e.k == k) { return e.m; }
     let m = lookup(k, ic.im);

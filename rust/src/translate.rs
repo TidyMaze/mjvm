@@ -82,7 +82,7 @@ impl Code {
     }
 }
 
-/// Jump table shared with the JITs: `[low, count, default, targets...]` for a tableswitch,
+/// Jump table: `[low, count, default, targets...]` for a tableswitch,
 /// `[0, count, default, key, target, ...]` for a lookupswitch.
 fn leak_switch(low: i32, count: usize, default: i32, body: Vec<i32>) -> u64 {
     let mut v = vec![low, count as i32, default];
@@ -522,17 +522,11 @@ pub unsafe fn translate(m: *mut Method) {
     while i < ins.len() {
         let op = op_of(&ins[i]);
         let rel = |target: i32| index_of[target as usize] - i as i32;
-        if (Op::IJEQ..=Op::JMP).contains(&op) {
+        if op.is_jump() {
             let x = &mut ins[i];
             x.u = x.u & 0xFFFF_FFFF | (rel(x.target()) as u32 as u64) << 32;
-        } else if matches!(op, Op::TSWITCH | Op::LSWITCH) {
-            let s = ins[i].u as *mut i32;
-            let count = *s.add(1) as usize;
-            *s.add(2) = rel(*s.add(2));
-            for k in 0..count {
-                let slot = s.add(3 + if op == Op::TSWITCH { k } else { 2 * k + 1 });
-                *slot = rel(*slot);
-            }
+        } else if op.is_switch() {
+            for t in crate::ir::table_targets(&ins[i]) { *t = rel(*t); }
         }
         i += 1 + if op.has_args() { ins[i].c as usize } else { 0 };
     }

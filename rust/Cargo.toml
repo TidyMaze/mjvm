@@ -9,11 +9,8 @@ description = "A compact JVM with its own JIT"
 libc = "0.2"
 miniz_oxide = "0.8"
 
-[build-dependencies]
-cc = "1"
-
 [profile.release]
-opt-level = 3
+opt-level = 2 # faster than 3 here: small loops, such as passing arguments, are left alone
 lto = true
 codegen-units = 1
 panic = "abort"

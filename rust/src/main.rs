@@ -1,12 +1,17 @@
 //! mjvm: a compact JVM.
 //!
-//! Only the x86-64 JIT compiler is still C (`../src/jit.c`), linked in by `build.rs`.
+//! Bytecode is translated to register code, interpreted, then compiled when hot.
 #![allow(static_mut_refs)] // the VM state is one C-layout struct, used by a single OS thread
 
+#[cfg(target_arch = "x86_64")]
+mod asm;
 mod class;
 mod heap;
 mod interp;
+mod ir;
 mod jit;
+#[cfg(target_arch = "x86_64")]
+mod jit_x64;
 mod native;
 mod op;
 mod thread;
@@ -30,7 +35,7 @@ pub fn fatal(msg: &str) -> ! {
 struct Options {
     heap: u64,
     jit: bool,
-    trace: bool,
+    trace: i32,
     main: String,
     args: Vec<String>,
 }
@@ -50,7 +55,7 @@ fn main_class_of(jar: &str) -> Option<String> {
 
 fn parse_args() -> Option<Options> {
     let mut args = std::env::args_os().skip(1).map(|a: OsString| a.to_string_lossy().into_owned());
-    let mut o = Options { heap: 2 << 30, jit: true, trace: false, main: String::new(), args: vec![] };
+    let mut o = Options { heap: 2 << 30, jit: true, trace: 0, main: String::new(), args: vec![] };
     let mut class_path = false;
     o.main = loop {
         let a = args.next()?;
@@ -58,7 +63,8 @@ fn parse_args() -> Option<Options> {
             "-cp" | "-classpath" => { args.next()?.split(':').for_each(zip::add_path); class_path = true; }
             "-jar" => { let jar = args.next()?; zip::add_path(&jar); class_path = true; break main_class_of(&jar)?; }
             "-Xint" => o.jit = false,
-            "-verbose:gc" => o.trace = true,
+            "-verbose:gc" => o.trace = 1,
+            "-verbose:jit" => o.trace = 2, // and gc
             _ if a.starts_with("-Xmx") => o.heap = parse_size(&a[4..])?,
             _ if a.starts_with('-') => return None,
             _ => break a,
@@ -75,7 +81,7 @@ fn main() {
     heap::init(o.heap);
     unsafe {
         state.jit = o.jit as i32;
-        state.trace = o.trace as i32;
+        state.trace = o.trace;
         if let Err(e) = interp::boot(&o.main, &o.args) { fatal(&e); }
         loop {
             match interp::run(0) {

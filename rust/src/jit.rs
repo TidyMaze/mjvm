@@ -1,14 +1,15 @@
-//! When to compile, and how to get in and out of compiled code. The compiler itself is still ../src/jit.c.
+//! When to compile, and how to get in and out of compiled code. The compiler is in `jit_x64`.
 
+#[cfg(target_arch = "x86_64")]
+use crate::jit_x64 as backend;
 use crate::op::Op;
 use crate::vm::*;
-use std::ffi::{c_int, c_void};
 
 /// Calls plus loop iterations before a method is compiled.
 const HOT: u32 = 400;
 
 #[derive(Clone, Copy)]
-pub struct Entry(*mut c_void);
+pub struct Entry(*mut u8);
 
 /// Why compiled code stopped.
 pub enum Exit {
@@ -24,38 +25,67 @@ pub enum Exit {
     Refused,
 }
 
-extern "C" {
-    fn jit_init() -> c_int;
-    fn jit_compile(m: *mut Method) -> c_int;
-    fn jit_enter(code: *mut c_void, r: *mut Val) -> c_int;
-    fn jit_addr(m: *mut Method, off: u32) -> *mut c_void;
+/// Elsewhere, everything is interpreted.
+#[cfg(not(target_arch = "x86_64"))]
+mod backend {
+    use crate::vm::*;
+    pub const EXIT_INTERPRET: i32 = 0;
+    pub const EXIT_ENTER: i32 = 1;
+    pub const EXIT_RETURNED: i32 = 2;
+    pub unsafe fn init() -> bool { false }
+    pub unsafe fn compile(_: *mut Method) -> bool { false }
+    pub unsafe fn address(_: u32) -> *mut u8 { std::ptr::null_mut() }
+    pub unsafe fn enter(_: *mut u8, _: *mut Val) -> i32 { EXIT_INTERPRET }
 }
 
-pub unsafe fn init() { jit_init(); }
+pub unsafe fn init() { if !backend::init() { vm.jit = 0; } }
+
+unsafe fn compile(m: *mut Method) -> bool {
+    (*m).exits = 0;
+    if !(*m).jmap.is_null() {
+        // Compiled before: next time, wait twice as long.
+        (*m).hot = HOT + 1;
+        (*m).gen = ((*m).gen + 1).min(16);
+    }
+    let done = backend::compile(m);
+    if !done {
+        (*m).nojit = 1;
+        (*m).jmap = std::ptr::null_mut();
+    }
+    done
+}
 
 unsafe fn worth_compiling(m: &mut Method) -> bool {
-    m.hot += 1;
+    m.hot = m.hot.wrapping_add(1);
     m.hot > HOT && vm.jit != 0 && m.nojit == 0
+}
+/// Shortcut for the usual case of `on_call` and `on_backedge`: if the method just stays interpreted,
+/// counts the event and returns true.
+#[inline(always)]
+pub unsafe fn stays_cold(m: *mut Method) -> bool {
+    let cold = (*m).jmap.is_null() && ((*m).hot < HOT || vm.jit == 0);
+    if cold { (*m).hot = (*m).hot.wrapping_add(1); }
+    cold
 }
 /// Counts a call. Returns the compiled code of the method, if any.
 pub unsafe fn on_call(m: *mut Method) -> Option<Entry> {
     let m = &mut *m;
-    if !m.jmap.is_null() || (worth_compiling(m) && jit_compile(m) != 0) { Some(Entry(m.jcode.cast())) } else { None }
+    if !m.jmap.is_null() || (worth_compiling(m) && compile(m)) { Some(Entry(m.jcode)) } else { None }
 }
 /// Compiled code that can take over at `pc`: loop headers and return points.
 pub unsafe fn entry_at(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
     if (*m).jmap.is_null() { return None; }
     let off = *(*m).jmap.add(pc.offset_from((*m).ins) as usize);
-    (off != 0).then(|| Entry(jit_addr(m, off)))
+    (off != 0).then(|| Entry(backend::address(off)))
 }
 /// Counts a loop iteration, and enters compiled code if there is some.
 pub unsafe fn on_backedge(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
     if (*m).jmap.is_null() {
-        if worth_compiling(&mut *m) { jit_compile(m); }
+        if worth_compiling(&mut *m) { compile(m); }
         return None;
     }
     let e = entry_at(m, pc);
-    if e.is_none() { (*m).hot += 1; }
+    if e.is_none() { (*m).hot = (*m).hot.wrapping_add(1); }
     e
 }
 /// Bookkeeping after `Exit::Interpret`: an exit from an inlined body counts for the method it was inlined in.
@@ -71,11 +101,13 @@ pub unsafe fn run(mut e: Entry, m: *mut Method, r: *mut Val, pc: *mut Ins) -> Ex
     // Instructions that were unresolved at compile time are permanent exits: compile again once they
     // are resolved, waiting twice as long each time.
     if f.exits > 0 && f.hot > HOT + (60 << f.gen) && f.nojit == 0 {
-        if jit_compile(m) == 0 {
-            f.jcode = jstub_enter;
-            return Exit::Refused;
-        }
-        match if pc == f.ins { Some(Entry(f.jcode.cast())) } else { entry_at(m, pc) } { Some(n) => e = n, None => return Exit::Refused }
+        if !compile(m) { return Exit::Refused; }
+        match if pc == f.ins { Some(Entry(f.jcode)) } else { entry_at(m, pc) } { Some(n) => e = n, None => return Exit::Refused }
     }
-    match jit_enter(e.0, r) { 0 => Exit::Interpret, 1 => Exit::Enter, 2 => Exit::Returned, _ => Exit::Native }
+    match backend::enter(e.0, r) {
+        backend::EXIT_INTERPRET => Exit::Interpret,
+        backend::EXIT_ENTER => Exit::Enter,
+        backend::EXIT_RETURNED => Exit::Returned,
+        _ => Exit::Native,
+    }
 }

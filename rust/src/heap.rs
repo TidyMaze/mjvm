@@ -61,13 +61,11 @@ pub fn init(max: u64) {
     }
 }
 
-/// Size class for an object size; also used by the JIT for inline allocation.
-#[no_mangle]
-pub unsafe extern "C" fn sizeclass(size: u32, rounded: *mut u32) -> i32 {
+/// Size class for an object size, and the size it rounds to. None for large objects.
+pub unsafe fn sizeclass(size: u32) -> Option<(usize, u32)> {
     let h = HEAP.get();
-    let c = h.class_of[size.div_ceil(16) as usize] as usize;
-    *rounded = h.sizes[c];
-    c as i32
+    let c = *h.class_of.get(size.div_ceil(16) as usize)? as usize;
+    Some((c, h.sizes[c]))
 }
 
 /// Marked by the last collection, or allocated since.
