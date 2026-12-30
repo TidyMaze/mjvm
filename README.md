@@ -21,8 +21,8 @@ $ out/mjvm -cp . Hello       # starts, runs and exits in about 3 ms
 Hello!
 ```
 
-- ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 1.23 MB binary holds the VM, the JIT, the GC and the Java library.
+- ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. The native ones do not even create small objects that never leave a method. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
+- 🪶 **Tiny.** One 1.29 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, `CompletableFuture`.
 - 🧵 **All your cores.** Java threads are light, and spread over every core: 50,000 Cats Effect fibers finish in 0.36 s on two cores, 0.62 s on HotSpot.
 - 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
@@ -139,6 +139,7 @@ flowchart LR
 | `src/interp.rs`, `thread.rs` | Interpreter, exceptions; light threads, monitors |
 | `src/cores.rs` | Running Java threads on every core, stopping them all for a collection |
 | `src/ir.rs` | Inlining, shared by all JITs |
+| `src/scalar.rs` | Escape analysis: turns fields of short-lived objects into registers, and rebuilds the objects if compiled code stops |
 | `src/regalloc.rs` | Liveness and register allocation by graph coloring |
 | `src/jit_x64.rs`, `asm_x64.rs` | x86-64 compiler; instruction encoder |
 | `src/jit_arm64.rs`, `asm_arm64.rs` | ARM64 compiler; instruction encoder |
@@ -166,6 +167,7 @@ make site        # demo page, in out/site
 ## 🗺️ Roadmap
 
 - [x] x86-64 JIT with inlining
+- [x] Escape analysis
 - [x] ARM64 JIT
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server

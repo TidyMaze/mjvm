@@ -13,6 +13,7 @@ use crate::ir::{table_targets, Ir};
 use crate::op::Op;
 use crate::regalloc::{entry_points, members, Registers, Set, Shape};
 use crate::runtime::{cache_miss, call_native, run_slow};
+use crate::scalar::build_objects;
 use crate::thread::{HEADER_FLAGS, OWNER};
 use crate::translate::NOREG;
 use crate::vm::*;
@@ -803,6 +804,11 @@ pub unsafe fn compile(m: *mut Method) -> bool {
                     if !saved {
                         c.spill(c.regs.live_in[i]);
                         c.write_frames(body);
+                    }
+                    if let Some((plan, _)) = c.ir.plans.get(&i) {
+                        c.asm.rr(Q, STORE, RBX, RDI);
+                        c.asm.mov_imm(RSI, *plan as u64);
+                        call_runtime(c.asm, build_objects as *const () as u64);
                     }
                     if body != 0 {
                         c.asm.store_imm(R15, vm_offset!(outer), m as u64);

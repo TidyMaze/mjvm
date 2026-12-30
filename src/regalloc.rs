@@ -2,7 +2,6 @@
 
 use crate::ir::Ir;
 use crate::op::Op;
-use crate::vm::*;
 use std::ops::Range;
 
 /// Number of a machine register.
@@ -67,7 +66,7 @@ pub unsafe fn entry_points(ir: &Ir, shape: &Shape) -> Vec<(usize, usize)> {
         let is_call = op.within(Op::INVS, Op::INVI).is_some();
         let is_header = shape.header[ir.map[i]] && ir.body[ir.map[i]] == 0;
         let at = if is_call { Some(next) } else { Some(i).filter(|_| is_header) };
-        if let Some(at) = at.filter(|&at| !seen[at]) {
+        if let Some(at) = at.filter(|&at| !seen[at] && !ir.closed.get(ir.map[at]).is_some_and(|c| *c)) {
             seen[at] = true;
             found.push((at, ir.map[at]));
         }
@@ -121,6 +120,7 @@ impl Registers {
         let effects: Vec<(Set, Set)> = shape.starts.iter().map(|&i| {
             let mut used = 0;
             ir.for_each_use(i, |v| used |= self.bit(v));
+            for &v in ir.saved(i) { used |= self.bit(v); }
             (used, ir.def(i).map_or(0, |d| self.bit(d)))
         }).collect();
         self.written = effects.iter().fold(0, |s, e| s | e.1);
@@ -142,12 +142,8 @@ impl Registers {
     }
     /// What exception handlers around an instruction need, in the frame.
     pub unsafe fn live_in_handlers(&self, ir: &Ir, i: usize) -> Set {
-        let m = &*ir.bodies[0].method;
-        let (mut origin, mut body) = (ir.origin[i], ir.body[i] as usize);
-        while body != 0 { (origin, body) = (ir.bodies[body].call, ir.bodies[body].caller); }
-        let pc = *m.bpc.add(origin.offset_from(m.ins) as usize);
-        let handlers = slice(m.ex, m.nex).iter().enumerate().filter(|(_, e)| pc >= e.start && pc < e.end);
-        handlers.fold(0, |s, (h, _)| s | self.live_in[ir.map[*m.ht.add(h) as usize]] & !self.bit(m.excreg as usize))
+        let caught = self.bit((*ir.bodies[0].method).excreg as usize);
+        ir.handlers_around(i).into_iter().fold(0, |s, h| s | self.live_in[h] & !caught)
     }
 
     unsafe fn assign(&mut self, ir: &Ir, shape: &Shape, general: &[Reg], floating: Range<Reg>) {

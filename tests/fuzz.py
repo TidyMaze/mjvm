@@ -36,7 +36,14 @@ class G:
         if r<.55:
             n=s.lv(t); 
             if n: return f'{p}{n} {C(["=","+=","-=","*="]+(["^=","|=","<<=","/="] if t in("int","long") else []))} {s.e(t)};\n'
-        if r<.62: return p+C([f'ia[({s.e("int")}) & 15] = {s.e("int")};',f'la[({s.e("int")}) & 7] = {s.e("long")};',f'da[({s.e("int")}) & 7] = {s.e("double")};',f'fa[({s.e("int")}) & 7] = {s.e("float")};',f'ba[({s.e("int")}) & 7] = (byte)({s.e("int")});',f'o.i = {s.e("int")};',f'o.l = {s.e("long")};',f'o.d = {s.e("double")};',f'si += {s.e("int")};',f'sl ^= {s.e("long")};',f'sd = {s.e("double")};',f'o = oa[({s.e("int")}) & 3];',f'oa[({s.e("int")}) & 3] = new O(si++);',f'on = {C(["null","o"])};'])+'\n'
+        if r<.68: return p+C([f'ia[({s.e("int")}) & 15] = {s.e("int")};',f'la[({s.e("int")}) & 7] = {s.e("long")};',f'da[({s.e("int")}) & 7] = {s.e("double")};',f'fa[({s.e("int")}) & 7] = {s.e("float")};',f'ba[({s.e("int")}) & 7] = (byte)({s.e("int")});',f'o.i = {s.e("int")};',f'o.l = {s.e("long")};',f'o.d = {s.e("double")};',f'si += {s.e("int")};',f'sl ^= {s.e("long")};',f'sd = {s.e("double")};',f'o = oa[({s.e("int")}) & 3];',f'oa[({s.e("int")}) & 3] = new O(si++);',f'on = {C(["null","o"])};',
+            # objects that may never leave the method: see src/scalar.rs
+            f'{{ O t = new O({s.e("int")}); t.i ^= {s.e("int")}; t.d += {s.e("double")}; si += t.g({s.e("int")}); sl ^= t.l; sd = t.k(sd, {s.e("long")}); }}',
+            f'{{ O t = new O({s.e("int")}), u = R2.pick(t, {s.b()}); u.i++; si += t.i - u.i; if ({s.b()}) o = u; }}',
+            f'{{ Integer z = {s.e("int")}; Long w = {s.e("long")}; Object y = z; si ^= z; sl += w + (y instanceof Integer q ? q : 0); if ({s.b()}) si += y.hashCode(); }}',
+            f'{{ int[] w = {{ {s.e("int")}, {s.e("int")}, si }}; w[1] += w[0]; byte[] y = {{ (byte) ({s.e("int")}), 1 }}; y[1] = (byte) w[1]; si = w[2] ^ w[1] ^ y[1] + y[0] + w[({s.e("int")}) & 3]; }}',
+            f'{{ R2 t = new R2({s.e("int")}, new R2({s.e("int")}, null)); si += t.n().v() / (t.v() | 1); if (t.v() == si) System.out.println(t); }}',
+        ])+'\n'
         if d>3: return ''
         def blk(k=None):
             sv={t:list(x) for t,x in s.v.items()}; b=''.join(s.st(ind+1,d+1) for _ in range(k or random.randint(1,4))); s.v=sv; return b
@@ -47,6 +54,7 @@ class G:
         return f'{p}switch (({s.e("int")}) & {C([3,7])}) {{\n'+''.join(f'{p}case {k}:\n{blk(1)}{C([p+"  break;"+chr(10),""])}' for k in random.sample(range(8),4))+f'{p}default:\n{blk(1)}{p}}}\n'
 def prog(name):
     o=f'''public class {name} {{ static class O {{ int i; long l; double d; O(int x) {{ i = x; l = x * 3L; d = x / 2.0; }} int g(int q) {{ i += q; return i ^ q; }} double k(double a, long b) {{ if (b > 5) l += b; return a * d + b; }} }} static class Q extends O {{ Q(int x) {{ super(x); }} int g(int q) {{ si++; return super.g(q) + ia[q & 15]; }} }}
+  record R2(int v, R2 n) {{ static O pick(O a, boolean b) {{ return b ? a : new O(a.i); }} }}
   interface F {{ int f(int x); }} static F[] fs = {{ x -> x + 1, x -> 100 / x, x -> H.at(x & 31), Q1::t, x -> new O(x).g(3), new F() {{ int z; public int f(int x) {{ return z += x; }} }}, x -> (int) h5(x, 2f), x -> x * 31 }}; static class H {{ static int at(int q) {{ return ia[q]; }} }} static class Q1 {{ static int t(int x) {{ return x >>> 3; }} }}
   static int h3(int a, int b) {{ int s = 0; for (int i = 0; i < (a & 7); i++) s += i * b; return s; }} static int h4(int a) {{ return h3(a, a >> 2) % (a & 63) + ia[a & 17]; }} static double h5(double a, float b) {{ return a > b ? a - b : si + h3((int) b, 3); }}
  

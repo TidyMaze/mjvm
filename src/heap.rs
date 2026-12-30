@@ -5,7 +5,7 @@ use crate::class;
 use crate::vm::*;
 use crate::cores::{carriers, multi};
 use std::ptr::{null_mut, write_bytes};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, MutexGuard};
 
 const BLOCK: usize = 65536;
@@ -81,7 +81,7 @@ fn reserve(size: usize) -> Option<*mut u8> {
 pub fn init(max: u64) {
     unsafe {
         let h = HEAP.get();
-        let n = max as usize / BLOCK;
+        let n = max as usize / BLOCK + RESERVE;
         let p = reserve((n + 1) * BLOCK).unwrap_or_else(|| crate::fatal("cannot reserve the heap"));
         h.base = p.add(p.align_offset(BLOCK));
         h.blocks = vec![FREE; n];
@@ -104,6 +104,22 @@ pub unsafe fn sizeclass(size: u32) -> Option<(usize, u32)> {
 /// Marked by the last collection, or allocated since.
 unsafe fn is_live(o: *mut Obj) -> bool { !(*o).cls.is_null() && (*o).lw & 1 == vm.epoch }
 
+/// Blocks kept for compiled code that must build objects before it can stop.
+const RESERVE: usize = 8;
+static URGENT: AtomicBool = AtomicBool::new(false);
+/// Runs an allocation that cannot wait for a collection.
+#[cfg(not(target_family = "wasm"))]
+pub fn urgent(f: impl Fn() -> *mut Obj) -> *mut Obj {
+    let mut o = f();
+    if o.is_null() {
+        URGENT.store(true, Relaxed);
+        o = f();
+        URGENT.store(false, Relaxed);
+    }
+    if o.is_null() { crate::fatal("out of memory"); }
+    o
+}
+
 impl Heap {
     unsafe fn block_ptr(&self, i: usize) -> *mut u8 { self.base.add(i * BLOCK) }
 
@@ -111,7 +127,7 @@ impl Heap {
     unsafe fn take_blocks(&mut self, n: usize) -> Option<usize> {
         for from in [self.rover, 0] {
             let mut run = 0;
-            for i in from..self.blocks.len() {
+            for i in from..self.blocks.len() - if URGENT.load(Relaxed) { 0 } else { RESERVE } {
                 run = if self.blocks[i].kind == Kind::Free { run + 1 } else { 0 };
                 if run < n { continue; }
                 let start = i + 1 - n;

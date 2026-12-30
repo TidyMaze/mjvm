@@ -13,7 +13,7 @@ const MAX_DEPTH: usize = 7;
 const MAX_BODIES: usize = 250;
 const MAX_REGS: usize = 4000;
 /// Slots of all frames together: must fit in the headroom above a thread's stack limit.
-const MAX_FRAME: usize = 900;
+pub const MAX_FRAME: usize = 900;
 /// Instructions inlining may add.
 const BUDGET: usize = 700;
 /// Calls before a method is worth inlining.
@@ -41,6 +41,15 @@ pub struct Ir {
     pub home: Vec<u16>,
     /// Position of each instruction of the outermost method.
     pub map: Vec<usize>,
+    /// Calls of `Integer.valueOf` and the like, expanded.
+    #[cfg(not(target_family = "wasm"))]
+    pub boxes: Vec<crate::scalar::Boxing>,
+    /// What exits must build, by instruction. See `scalar`.
+    #[cfg(not(target_family = "wasm"))]
+    pub plans: crate::scalar::Plans,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    /// Instructions where the interpreter cannot come back: it has real objects where the code has none.
+    pub closed: Vec<bool>,
     budget: usize,
     /// Private copies of jump tables, which `ins` points to.
     tables: Vec<Box<[i32]>>,
@@ -60,9 +69,11 @@ unsafe fn table_len(i: &Ins) -> usize { 3 + *i.ptr::<i32>().add(1) as usize * if
 
 impl Ir {
     pub unsafe fn build(m: *mut Method) -> Ir {
-        let mut ir = Ir { ins: vec![], origin: vec![], body: vec![], bodies: vec![], fp: vec![], home: vec![], map: vec![], budget: BUDGET, tables: vec![] };
+        let mut ir = Ir { ins: vec![], origin: vec![], body: vec![], bodies: vec![], fp: vec![], home: vec![], map: vec![], #[cfg(not(target_family = "wasm"))] boxes: vec![], #[cfg(not(target_family = "wasm"))] plans: Default::default(), closed: vec![], budget: BUDGET, tables: vec![] };
         ir.add_body(m, 0, 0, null_mut());
         ir.map = ir.expand(0, NOREG);
+        #[cfg(not(target_family = "wasm"))]
+        crate::scalar::run(&mut ir);
         ir
     }
 
@@ -97,6 +108,20 @@ impl Ir {
         if op.has_args() { for &r in self.args(i) { f(r as usize); } }
         // They lock `this`, or the class. Only the outermost method can be synchronized.
         if matches!(op, Op::SYNCIN | Op::SYNCOUT) && unsafe { (*self.bodies[0].method).flags } & ACC_STATIC == 0 { f(0); }
+    }
+    /// Registers that an exit at this instruction needs, besides those the instruction uses.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn saved(&self, i: usize) -> &[usize] { self.plans.get(&i).map_or(&[], |p| &p.1) }
+    /// Starts of the exception handlers around an instruction.
+    #[cfg(not(target_family = "wasm"))]
+    pub unsafe fn handlers_around(&self, i: usize) -> Vec<usize> {
+        let m = &*self.bodies[0].method;
+        if m.nex == 0 { return vec![]; }
+        let (mut origin, mut body) = (self.origin[i], self.body[i] as usize);
+        while body != 0 { (origin, body) = (self.bodies[body].call, self.bodies[body].caller); }
+        let pc = *m.bpc.add(origin.offset_from(m.ins) as usize);
+        let around = slice(m.ex, m.nex).iter().enumerate().filter(|(_, e)| pc >= e.start && pc < e.end);
+        around.map(|(h, _)| self.map[*m.ht.add(h) as usize]).collect()
     }
     pub fn for_each_target(&self, i: usize, mut f: impl FnMut(usize)) {
         let x = &self.ins[i];
@@ -176,6 +201,8 @@ impl Ir {
         let base = self.bodies[caller].regs as u16;
         let args = args_after(origin);
         let mut target = Some(first);
+        #[cfg(not(target_family = "wasm"))]
+        let start = self.ins.len();
         let mut guard: Option<usize> = None;
         let mut ends = vec![];
         let mut n = 0;
@@ -208,6 +235,16 @@ impl Ir {
             self.ins[g].b = (self.ins.len() - g) as u16;
             self.push_with_args(*x, origin, caller);
             for j in ends { self.jump_to_end(j); }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if op == Op::INVS && x.a != NOREG && bytes((*first).name) == b"valueOf" {
+            let class = (*first).cls;
+            let primitive = match bytes((*class).name) {
+                b"java/lang/Integer" => b'I', b"java/lang/Long" => b'J', b"java/lang/Character" => b'C', b"java/lang/Short" => b'S', _ => 0,
+            };
+            if bytes((*first).desc)[1] == primitive && bytes((*first).desc)[2] == b')' {
+                self.boxes.push(crate::scalar::Boxing { start, end: self.ins.len(), class, value: (args[0] + base) as usize, result: x.a as usize });
+            }
         }
         true
     }
