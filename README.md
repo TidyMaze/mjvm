@@ -22,9 +22,9 @@ Hello!
 ```
 
 - ⚡ **Fast.** Two JITs, x86-64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 1.07 MB binary holds the VM, the JIT, the GC and the Java library.
+- 🪶 **Tiny.** One 1.12 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, green threads, `CompletableFuture`.
-- 📦 **Real libraries.** Gson, jsoup, picocli, ANTLR, Rhino and more run unmodified, straight from Maven Central.
+- 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
 - 🌍 **Runs in the browser.** The VM compiles your hot Java methods to WebAssembly on the fly.
 - 🦀 **Rust.** Class files, jars and generated code are written and read with bounds checks. `unsafe` is for what a JVM cannot avoid: raw objects, frames, and running that code.
 - 🔬 **Checked against the real thing.** Hundreds of random Java programs, output compared with HotSpot.
@@ -79,13 +79,13 @@ One machine, Linux x86-64, median of 5 runs, JIT warm-up included. Reproduce wit
 
 ## 📦 Real programs
 
-Reflection, annotations, dynamic proxies and `java.time` are there, so existing jars work as they are. A small program using each of these prints the same thing as on HotSpot, and CI checks it at every push:
+Reflection, annotations, dynamic proxies, method handles and `java.time` are there, so existing jars work as they are. A small program using each of these prints the same thing as on HotSpot, and CI checks it at every push:
 
 | | |
 |---|---|
-| **Parsers** | Gson, org.json, jsoup, ANTLR, commonmark, Commons CSV |
-| **Languages in the JVM** | Rhino (JavaScript), LuaJ (Lua), ASM (bytecode) |
-| **Tools** | picocli, Commons Lang, Commons Math, Commons Codec |
+| **Parsers** | Jackson, Gson, org.json, SnakeYAML, jsoup, ANTLR, commonmark, Commons CSV |
+| **Languages** | Scala 2.13, Clojure (`eval` included), Rhino (JavaScript), LuaJ (Lua) |
+| **Tools** | ASM, picocli, Commons Lang, Commons Math, Commons Codec |
 
 This covers what those programs use, not every feature of every library.
 
@@ -112,10 +112,11 @@ flowchart LR
 | `src/jit_x64.rs`, `asm.rs` | x86-64: liveness, graph coloring; instruction encoder |
 | `src/jit_wasm.rs` | WebAssembly: one module per hot method |
 | `src/heap.rs` | Bump allocation, mark, lazy sweep |
+| `src/bridge.rs` | Classes generated for calls to method handles |
 | `src/native.rs`, `io.rs` | Native methods; files and sockets |
 | `src/zip.rs` | Jars, embedded library |
 | `src/cli.rs`, `web.rs` | Command line; functions the page calls |
-| `lib/`, `lib-http/` | The Java library, in Java: collections, streams, concurrency, reflection, `java.time`, `BigInteger`, regex, files, sockets, `HttpServer` |
+| `lib/`, `lib-ext/` | The Java library, in Java (`java.base`, then parts of other modules): collections, streams, concurrency, reflection, `java.time`, `BigInteger`, regex, files, sockets, `HttpServer` |
 
 ## 🧪 Testing
 
@@ -134,7 +135,7 @@ make site        # demo page, in out/site
 - [x] x86-64 JIT with inlining
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
-- [x] Reflection, `java.time`, real-world libraries
+- [x] Reflection, method handles, `java.time`, real-world libraries
 - [x] Rewritten from C to Rust, at about the same speed
 
 ## ⚠️ What it is not
@@ -144,7 +145,7 @@ A learning project, not a drop-in replacement for your production JVM.
 - No bytecode verifier: do not run untrusted `.class` files.
 - Green threads share one core: concurrency, not parallelism.
 - Native JIT on x86-64 only, tested on Linux.
-- No JDBC, serialization, HTTPS or HTTP client. `MethodHandle` exists only behind lambdas and records.
+- No JDBC, serialization, HTTPS, HTTP client or subprocesses. `invokedynamic` covers what javac and scalac emit, not custom bootstrap methods.
 - Time zones: UTC and fixed offsets. Dates and numbers are formatted in English.
 - Weak and soft references are never cleared. Class loaders share one namespace.
 - `TreeMap` sub-maps are copies, not views. Sockets are IPv4 and polled.

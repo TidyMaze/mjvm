@@ -1,0 +1,3 @@
+package java.util.logging;
+import java.io.*;
+public class StreamHandler extends Handler { private OutputStream o; public StreamHandler() { setLevel(Level.INFO); setFormatter(new SimpleFormatter()); } public StreamHandler(OutputStream o, Formatter f) { this(); setFormatter(f); setOutputStream(o); } protected void setOutputStream(OutputStream x) { o = x; } public void publish(LogRecord r) { if (o == null || !isLoggable(r)) return; try { o.write(getFormatter().format(r).getBytes()); } catch (IOException e) {} } public void flush() { try { if (o != null) o.flush(); } catch (IOException e) {} } public void close() { flush(); } }

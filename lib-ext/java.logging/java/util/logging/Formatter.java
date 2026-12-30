@@ -1,0 +1,2 @@
+package java.util.logging;
+public abstract class Formatter { public abstract String format(LogRecord r); public String getHead(Handler h) { return ""; } public String getTail(Handler h) { return ""; } public String formatMessage(LogRecord r) { String m = r.getMessage(); Object[] p = r.getParameters(); return p == null || p.length == 0 || m.indexOf('{') < 0 ? m : java.text.MessageFormat.format(m, p); } }

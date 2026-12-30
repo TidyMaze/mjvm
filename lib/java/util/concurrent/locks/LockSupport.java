@@ -1,0 +1,2 @@
+package java.util.concurrent.locks;
+public class LockSupport { public static void park() { Thread.park0(0); } public static void park(Object o) { Thread.park0(0); } public static void parkNanos(long n) { if (n > 0) Thread.park0((n + 999999) / 1000000); } public static void parkNanos(Object o, long n) { parkNanos(n); } public static void parkUntil(long t) { long d = t - System.currentTimeMillis(); if (d > 0) Thread.park0(d); } public static void parkUntil(Object o, long t) { parkUntil(t); } public static void unpark(Thread t) { if (t != null) Thread.unpark0(t); } }

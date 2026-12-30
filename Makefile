@@ -1,7 +1,7 @@
 # Needs cargo and a JDK 21 (javac). `make wasm` also needs: rustup target add wasm32-wasip1
 export JAVA_TOOL_OPTIONS =
 LIB := $(shell find lib -name '*.java')
-HTTP := $(shell find lib-http -name '*.java')
+EXT := $(shell find lib-ext -name '*.java')
 RUST := $(wildcard src/*.rs) Cargo.toml Cargo.lock .cargo/config.toml
 
 out/mjvm: $(RUST) out/lib.bin
@@ -12,10 +12,10 @@ static: out/lib.bin
 	cargo build --release --target x86_64-unknown-linux-musl
 	cp target/x86_64-unknown-linux-musl/release/mjvm out/mjvm-static
 # The Java library, embedded in the binary
-out/lib.bin: $(LIB) $(HTTP) tools/Pack.java tools/startup.txt
+out/lib.bin: $(LIB) $(EXT) tools/Pack.java tools/startup.txt
 	rm -rf out/lib; mkdir -p out/lib
 	@javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --patch-module java.base=lib -d out/lib $(LIB)
-	@javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --add-modules jdk.httpserver --patch-module java.base=out/lib --patch-module jdk.httpserver=lib-http -d out/lib $(HTTP)
+	@for m in lib-ext/*; do n=$${m#*/}; javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --add-modules $$n --patch-module java.base=out/lib --patch-module $$n=$$m -d out/lib $$(find $$m -name '*.java') || exit 1; done
 	java tools/Pack.java out/lib $@ tools/startup.txt
 out/mjvm.wasm: $(RUST) out/lib.bin
 	cargo build --release --target wasm32-wasip1

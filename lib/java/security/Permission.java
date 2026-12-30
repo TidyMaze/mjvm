@@ -1,0 +1,2 @@
+package java.security;
+public abstract class Permission implements java.io.Serializable { private final String n; public Permission(String n) { this.n = n; } public final String getName() { return n; } public abstract boolean implies(Permission p); public abstract String getActions(); public abstract boolean equals(Object o); public abstract int hashCode(); public String toString() { return "(\"" + getClass().getName() + "\" \"" + n + "\")"; } }

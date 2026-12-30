@@ -690,6 +690,12 @@ impl Translator {
                     return true;
                 }
                 let (params, ret) = signature(bytes(desc));
+                if o == 182 && crate::bridge::is_polymorphic(bytes(class), bytes(name)) {
+                    let target = crate::bridge::method(name, desc);
+                    if target.is_null() { crate::fatal("cannot generate a method handle call"); }
+                    self.invoke(Op::INVSC, params.len() + 1, stack_type(ret), target as u64);
+                    return true;
+                }
                 // The opcode goes along: it tells static, special and virtual calls apart.
                 self.invoke(Op::RINV, params.len() + (o != 184) as usize, stack_type(ret), i as u64 | (o as u64) << 32);
             }
@@ -757,7 +763,7 @@ impl LambdaBuilder {
     }
 }
 /// Splits a descriptor into one descriptor per parameter, plus the return type.
-fn split_desc(desc: &[u8]) -> (Vec<&[u8]>, &[u8]) {
+pub fn split_desc(desc: &[u8]) -> (Vec<&[u8]>, &[u8]) {
     let mut params = vec![];
     let mut d = &desc[1..];
     while d[0] != b')' {

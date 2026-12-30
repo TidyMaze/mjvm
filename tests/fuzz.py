@@ -77,7 +77,7 @@ def archive(n):
     import struct,glob
     with open(f'out/f/{n}.bin','wb') as o:
         for f in glob.glob(f'out/f/{n}.class')+glob.glob(f'out/f/{n}$*.class'):
-            c=open(f,'rb').read(); k=os.path.basename(f)[:-6].encode(); o.write(struct.pack('>HH',1,len(k))+k+struct.pack('>II',len(c),len(c))+c)
+            c=open(f,'rb').read(); k=os.path.basename(f)[:-6].encode(); o.write(struct.pack('>IIHH',12+len(k),12+len(k),1,len(k))+k+struct.pack('>II',len(c),len(c))+c)
 for n in good:
     def run(c):
         try: r=subprocess.run(c+['-cp','out/f',n],env=env,capture_output=True,text=True,timeout=30); return r.stdout+(f'crash {r.returncode} {r.stderr[-300:]}' if r.returncode<0 else '')

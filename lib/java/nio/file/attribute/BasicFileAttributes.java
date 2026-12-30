@@ -1,0 +1,2 @@
+package java.nio.file.attribute;
+public interface BasicFileAttributes { FileTime lastModifiedTime(); default FileTime lastAccessTime() { return lastModifiedTime(); } default FileTime creationTime() { return lastModifiedTime(); } boolean isRegularFile(); boolean isDirectory(); boolean isSymbolicLink(); default boolean isOther() { return false; } long size(); default Object fileKey() { return null; } }

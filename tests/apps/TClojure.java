@@ -1,0 +1,2 @@
+import clojure.java.api.Clojure; import clojure.lang.*;
+public class TClojure { public static void main(String[] a) { IFn eval = Clojure.var("clojure.core", "load-string"); for (String s : new String[] { "(+ 1 2 3)", "(defn f [n] (if (< n 2) n (+ (f (- n 1)) (f (- n 2))))) (f 20)", "(->> (range 10) (filter odd?) (map #(* % %)) (reduce +))", "(pr-str {:a [1 2 #{3}] :b \"x\" :c 1/3})", "(str (.toUpperCase \"abc\") (Math/sqrt 16))" }) System.out.println(eval.invoke(s)); System.exit(0); } }

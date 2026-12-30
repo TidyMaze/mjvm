@@ -1,0 +1,3 @@
+package java.nio.file;
+import java.io.IOException; import java.nio.file.attribute.*;
+public class SimpleFileVisitor<T> implements FileVisitor<T> { protected SimpleFileVisitor() {} public FileVisitResult preVisitDirectory(T d, BasicFileAttributes a) throws IOException { return FileVisitResult.CONTINUE; } public FileVisitResult visitFile(T f, BasicFileAttributes a) throws IOException { return FileVisitResult.CONTINUE; } public FileVisitResult visitFileFailed(T f, IOException e) throws IOException { throw e; } public FileVisitResult postVisitDirectory(T d, IOException e) throws IOException { if (e != null) throw e; return FileVisitResult.CONTINUE; } }

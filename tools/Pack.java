@@ -7,16 +7,16 @@ public class Pack {
     try (var s = Files.walk(root)) { s.filter(x -> x.toString().endsWith(".class")).forEach(p -> all.add(root.relativize(p).toString().replace('\\', '/').replaceAll("\\.class$", ""))); }
     if (a.length > 2) for (String s : Files.readAllLines(Path.of(a[2]))) if (all.contains(s)) names.add(s);
     names.addAll(all);
-    var out = new ByteArrayOutputStream(); var d = new DataOutputStream(out); var group = new ArrayList<String>(); var bytes = new ByteArrayOutputStream(); int left = names.size();
-    var sizes = new ArrayList<Integer>();
+    var index = new ByteArrayOutputStream(); var d = new DataOutputStream(index); var groups = new ByteArrayOutputStream(); var group = new LinkedHashMap<String, Integer>(); var bytes = new ByteArrayOutputStream(); int left = names.size();
     for (String n : names) {
-      byte[] c = Files.readAllBytes(root.resolve(n + ".class")); group.add(n); sizes.add(c.length); bytes.write(c); left--;
+      byte[] c = Files.readAllBytes(root.resolve(n + ".class")); group.put(n, c.length); bytes.write(c); left--;
       if (bytes.size() < GROUP && left > 0) continue;
-      d.writeShort(group.size()); for (int i = 0; i < group.size(); i++) { d.writeUTF(group.get(i)); d.writeInt(sizes.get(i)); }
-      byte[] b = bytes.toByteArray(), z = new byte[b.length + 64]; var f = new Deflater(9, true); f.setInput(b); f.finish(); int k = f.deflate(z); boolean ok = f.finished() && k < b.length;
-      d.writeInt(ok ? k : b.length); d.write(ok ? z : b, 0, ok ? k : b.length); group.clear(); sizes.clear(); bytes.reset();
+      byte[] z = pack(bytes.toByteArray()); groups.write(z); d.writeShort(group.size()); for (var e : group.entrySet()) { d.writeUTF(e.getKey()); d.writeInt(e.getValue()); } d.writeInt(z.length); group.clear(); bytes.reset();
     }
-    Files.write(Path.of(a[1]), out.toByteArray());
-    System.out.println(a[1] + ": " + out.size() / 1024 + " KB");
+    byte[] z = pack(index.toByteArray());
+    try (var out = new DataOutputStream(new FileOutputStream(a[1]))) { out.writeInt(index.size()); out.writeInt(z.length); out.write(z); groups.writeTo(out); }
+    System.out.println(a[1] + ": " + Files.size(Path.of(a[1])) / 1024 + " KB");
   }
+  /** Compressed, or as is when that is not smaller. */
+  static byte[] pack(byte[] b) { byte[] z = new byte[b.length + 64]; var f = new Deflater(9, true); f.setInput(b); f.finish(); int k = f.deflate(z); return f.finished() && k < b.length ? Arrays.copyOf(z, k) : b; }
 }

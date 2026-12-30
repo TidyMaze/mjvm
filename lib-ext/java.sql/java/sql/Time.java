@@ -1,0 +1,3 @@
+package java.sql;
+import java.time.*;
+public class Time extends java.util.Date { public Time(long t) { super(t); } public static Time valueOf(LocalTime t) { return new Time(t.toSecondOfDay() * 1000L); } public static Time valueOf(String s) { return valueOf(LocalTime.parse(s)); } public LocalTime toLocalTime() { return LocalTime.ofSecondOfDay(Math.floorMod(Math.floorDiv(getTime(), 1000L), 86400L)); } public java.time.Instant toInstant() { throw new UnsupportedOperationException(); } public String toString() { return toLocalTime().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")); } }

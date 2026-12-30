@@ -1,0 +1,3 @@
+package java.sql;
+import java.time.*;
+public class Date extends java.util.Date { public Date(long t) { super(t); } public static Date valueOf(LocalDate d) { return new Date(d.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()); } public static Date valueOf(String s) { try { return valueOf(LocalDate.parse(s)); } catch (DateTimeException e) { throw new IllegalArgumentException(); } } public LocalDate toLocalDate() { return LocalDate.ofInstant(Instant.ofEpochMilli(getTime()), ZoneId.systemDefault()); } public java.time.Instant toInstant() { throw new UnsupportedOperationException(); } public String toString() { return toLocalDate().toString(); } }

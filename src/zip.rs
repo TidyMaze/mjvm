@@ -54,24 +54,30 @@ fn add_zip(b: &'static [u8]) -> Option<()> {
     Some(())
 }
 
-/// Indexes the embedded library, as written by tools/Pack.java. It is a list of groups:
-/// [u16 number of classes] then for each [u16 length][name][u32 size], then [u32 packed size][bytes].
+/// Indexes the embedded library, as written by tools/Pack.java: [u32 index size][u32 packed size][index][groups].
+/// The index lists the groups: [u16 number of classes], for each [u16 length][name][u32 size], then [u32 packed size].
+/// Whatever has the same size once packed is stored as is. Archives can follow each other.
 pub fn add_library(b: &'static [u8]) -> Option<()> {
-    let mut at = 0;
-    while at < b.len() {
-        let count = be16(b, at)?;
-        at += 2;
-        let (group, mut start) = (sources().groups.len(), 0);
-        for _ in 0..count {
-            let n = be16(b, at)?;
-            let (name, size) = (b.get(at + 2..at + 2 + n)?, be32(b, at + 2 + n)?);
-            add(name, Entry::Grouped { group, start, size });
-            start += size;
-            at += 6 + n;
+    let mut data = 0; // where the next piece is
+    let mut piece = |n: usize| { data += n; b.get(data - n..data) };
+    while let Some(head) = piece(8) {
+        let (size, packed) = (be32(head, 0)?, be32(head, 4)?);
+        let index = unpack(piece(packed)?, size, packed != size)?;
+        let mut at = 0;
+        while at < index.len() {
+            let count = be16(index, at)?;
+            at += 2;
+            let (group, mut start) = (sources().groups.len(), 0);
+            for _ in 0..count {
+                let n = be16(index, at)?;
+                let (name, size) = (index.get(at + 2..at + 2 + n)?, be32(index, at + 2 + n)?);
+                add(name, Entry::Grouped { group, start, size });
+                start += size;
+                at += 6 + n;
+            }
+            sources().groups.push(Group { packed: piece(be32(index, at)?)?, size: start, content: None });
+            at += 4;
         }
-        let packed = be32(b, at)?;
-        sources().groups.push(Group { packed: b.get(at + 4..at + 4 + packed)?, size: start, content: None });
-        at += 4 + packed;
     }
     Some(())
 }

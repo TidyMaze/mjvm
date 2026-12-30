@@ -10,6 +10,8 @@ use std::ptr::{null, null_mut};
 
 #[derive(Default)]
 struct Tables {
+    /// Bytes of the classes made by the program, for reflection.
+    defined: HashMap<*const c_char, &'static [u8]>,
     symbols: HashMap<&'static [u8], *const c_char>,
     classes: HashMap<*const c_char, *mut Class>,
     order: Vec<*mut Class>,
@@ -97,13 +99,19 @@ pub unsafe fn primitive(t: u8) -> *mut Class { (*primitive_array(t)).elem }
 
 /// Class from the bytes of a class file, generated or read by the program.
 pub unsafe fn define(b: &[u8]) -> *mut Class {
-    match parse(Box::leak(b.to_vec().into_boxed_slice())) {
-        Ok(k) => k,
+    let b = Box::leak(b.to_vec().into_boxed_slice());
+    match parse(b) {
+        Ok(k) => { tables().defined.insert((*k).name, b); k }
         Err(Malformed) => {
             if vm.exc.is_null() { throw("java/lang/ClassFormatError", None); }
             null_mut()
         }
     }
+}
+
+/// Bytes of the class file of a loaded class.
+pub unsafe fn class_bytes(k: *mut Class) -> Option<&'static [u8]> {
+    tables().defined.get(&(*k).name).copied().or_else(|| zip::find(bytes_of((*k).name), true))
 }
 
 /// Loads a class by internal name: `a/B`, `[I` or `[La/B;`.

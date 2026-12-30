@@ -1,0 +1,2 @@
+package java.io;
+public class PipedOutputStream extends OutputStream { private PipedInputStream i; public PipedOutputStream() {} public PipedOutputStream(PipedInputStream i) throws IOException { connect(i); } public void connect(PipedInputStream x) throws IOException { if (i != null) throw new IOException("Already connected"); i = x; } public void write(int c) throws IOException { if (i == null) throw new IOException("Pipe not connected"); i.put(c); } public void close() throws IOException { if (i != null) i.end(); } }

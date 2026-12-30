@@ -5,6 +5,7 @@
 
 #[cfg(target_arch = "x86_64")]
 mod asm;
+mod bridge;
 mod class;
 #[cfg(not(target_family = "wasm"))]
 mod cli;

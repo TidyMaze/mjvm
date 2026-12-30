@@ -363,6 +363,7 @@ natives! {
         }),
     }
     "java/lang/System" {
+        "cwd0" => |_a| Val::obj(string(&std::env::current_dir().map_or("/".into(), |d| d.to_string_lossy().into_owned()))),
         "arraycopy" => |a| {
             let (s, sp, d, dp, n) = (a.a(0), a.i(1), a.a(2), a.i(3), a.i(4));
             if s.is_null() || d.is_null() { return throw_null(); }
@@ -428,6 +429,7 @@ natives! {
             Ok(m) => match a.i(1) {
                 0 => m.len() as i64,
                 1 => m.is_dir() as i64,
+                3 => std::fs::symlink_metadata(a.str(0)).is_ok_and(|m| m.is_symlink()) as i64,
                 _ => m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64 * 1000),
             },
         }),
@@ -514,6 +516,7 @@ natives! {
         "atan2" => |a| Val::double(a.d(0).atan2(a.d(2))),
         "hypot" => |a| Val::double(a.d(0).hypot(a.d(2))),
     }
+    "java/lang/ClassLoader" { "addPath0" => |a| { #[cfg(not(target_family = "wasm"))] crate::zip::add_path(&a.str(0)); #[cfg(target_family = "wasm")] let _ = a; Val::ZERO } }
     "java/lang/Class" {
         "getName" => |a| {
             let k = &*class_of(&a);
@@ -544,7 +547,7 @@ natives! {
         "newArray" => |a| Val::obj(newarr(arrayof(class_of(&a)), a.i(1))),
         "res0" => |a| byte_array(crate::zip::find(a.str(0).as_bytes(), false)),
         // What java.lang.reflect is built on: the rest is Java, including the bytecode it generates for calls.
-        "bytes0" => |a| byte_array(crate::zip::find(bytes((*class_of(&a)).name), true)),
+        "bytes0" => |a| byte_array(crate::class::class_bytes(class_of(&a))),
         "load0" => |a| { let k = load_class(a.str(0).as_bytes()); Val::obj(if k.is_null() { null_mut() } else { mirror(k) }) },
         "primitive0" => |a| Val::obj(mirror(primitive(a.i(0) as u8))),
         "flags0" => |a| Val::int((*class_of(&a)).flags as i32),

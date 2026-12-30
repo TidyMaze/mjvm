@@ -1,0 +1,2 @@
+package java.security;
+public abstract class BasicPermission extends Permission { public BasicPermission(String n) { super(n); } public BasicPermission(String n, String a) { super(n); } public boolean implies(Permission p) { return p.getClass() == getClass() && p.getName().equals(getName()); } public String getActions() { return ""; } public boolean equals(Object o) { return o instanceof Permission p && implies(p); } public int hashCode() { return getName().hashCode(); } }
