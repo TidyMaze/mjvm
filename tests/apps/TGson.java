@@ -1,0 +1,2 @@
+import com.google.gson.*;
+public class TGson { public static void main(String[] a){ JsonObject o=JsonParser.parseString("{\"a\":[1,2.5,\"x\\u00e9\",null,true],\"b\":{\"c\":-1e3}}").getAsJsonObject(); o.addProperty("n",42); System.out.println(o); System.out.println(o.getAsJsonArray("a").get(1).getAsDouble()); System.out.println(new GsonBuilder().setPrettyPrinting().create().toJson((JsonElement)o)); try{JsonParser.parseString("{bad");}catch(JsonParseException e){System.out.println(e.getMessage());} } }

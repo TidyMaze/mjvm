@@ -1,0 +1,2 @@
+package java.util;
+public class GregorianCalendar extends Calendar { public GregorianCalendar() {} public GregorianCalendar(TimeZone z) { setTimeZone(z); } public GregorianCalendar(TimeZone z, Locale l) { this(z); } public GregorianCalendar(int y, int m, int d) { clear(); set(y, m, d); } public GregorianCalendar(int y, int m, int d, int h, int mi) { clear(); set(y, m, d, h, mi); } public GregorianCalendar(int y, int m, int d, int h, int mi, int s) { clear(); set(y, m, d, h, mi, s); } public boolean isLeapYear(int y) { return java.time.LocalDate.leap(y); } }

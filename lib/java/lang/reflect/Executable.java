@@ -1,0 +1,17 @@
+package java.lang.reflect;
+import java.lang.annotation.Annotation;
+public abstract class Executable extends AccessibleObject implements Member, GenericDeclaration {
+  final Class<?> cls; final ClassFile.Info info; private Class<?>[] params; private Annotation[] ann; private Signature sig; Accessor call;
+  Executable(Class<?> c, ClassFile.Info i) { cls = c; info = i; }
+  public Class<?> getDeclaringClass() { return cls; } public int getModifiers() { return info.flags & 0xD3F; } public boolean isSynthetic() { return (info.flags & 0x1000) != 0; } public boolean isVarArgs() { return (info.flags & 128) != 0; } public abstract String getName();
+  Class<?>[] params() { if (params == null) params = ClassFile.parameters(info.desc); return params; } public Class<?>[] getParameterTypes() { return params().clone(); } public int getParameterCount() { return params().length; }
+  public Class<?>[] getExceptionTypes() { Class<?>[] r = new Class<?>[info.exc.length]; for (int i = 0; i < r.length; i++) r[i] = Class.load0(info.exc[i]); return r; } public Type[] getGenericExceptionTypes() { return getExceptionTypes(); }
+  Signature sig() { if (sig == null) sig = Signature.method(info.sig, this); return sig; } public TypeVariable<?>[] getTypeParameters() { return info.sig == null ? new TypeVariable<?>[0] : sig().vars.clone(); }
+  public Type[] getGenericParameterTypes() { return info.sig == null ? getParameterTypes() : sig().params.clone(); }
+  public Annotation[] getDeclaredAnnotations() { if (ann == null) ann = AnnotationParser.parse(ClassFile.of(cls), info.ann); return ann.clone(); }
+  public Annotation[][] getParameterAnnotations() { int n = params().length; Annotation[][] r = new Annotation[n][]; int d = info.parAnn == null ? n : n - info.parAnn.size(); for (int i = 0; i < n; i++) r[i] = i < d ? new Annotation[0] : AnnotationParser.parse(ClassFile.of(cls), info.parAnn.get(i - d)); return r; }
+  public Parameter[] getParameters() { Parameter[] r = new Parameter[params().length]; for (int i = 0; i < r.length; i++) r[i] = new Parameter(this, i); return r; }
+  String list() { StringBuilder b = new StringBuilder("("); for (Class<?> c : params()) b.append(b.length() > 1 ? "," : "").append(c.getTypeName()); b.append(')'); String s = " throws "; for (Class<?> c : getExceptionTypes()) { b.append(s).append(c.getTypeName()); s = ","; } return b.toString(); }
+  String mods() { String s = Modifier.toString(getModifiers()); return s.isEmpty() ? s : s + " "; } public String toGenericString() { TypeVariable<?>[] v = getTypeParameters(); StringBuilder b = new StringBuilder(mods()); if (this instanceof Method m && m.isDefault()) b.append("default "); for (int i = 0; i < v.length; i++) { b.append(i == 0 ? "<" : ",").append(v[i].getName()); Type[] u = v[i].getBounds(); if (u.length > 1 || u[0] != Object.class) b.append(" extends ").append(Signature.names(u, " & ")); } if (v.length > 0) b.append("> "); if (this instanceof Method m) b.append(m.getGenericReturnType().getTypeName()).append(' '); b.append(cls.getTypeName()); if (this instanceof Method) b.append('.').append(getName()); b.append('(').append(Signature.names(getGenericParameterTypes(), ",")).append(')'); String s = " throws "; for (Type t : getGenericExceptionTypes()) { b.append(s).append(t.getTypeName()); s = ","; } return b.toString(); }
+  public int hashCode() { return cls.getName().hashCode() ^ getName().hashCode(); }
+}

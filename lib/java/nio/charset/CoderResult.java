@@ -1,0 +1,2 @@
+package java.nio.charset;
+public class CoderResult { private final int k; private CoderResult(int k) { this.k = k; } public static final CoderResult UNDERFLOW = new CoderResult(0), OVERFLOW = new CoderResult(1); public boolean isUnderflow() { return k == 0; } public boolean isOverflow() { return k == 1; } public boolean isError() { return false; } public boolean isMalformed() { return false; } public boolean isUnmappable() { return false; } public void throwException() throws CharacterCodingException { throw new CharacterCodingException(); } }

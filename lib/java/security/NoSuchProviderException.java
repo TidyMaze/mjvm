@@ -1,0 +1,2 @@
+package java.security;
+public class NoSuchProviderException extends GeneralSecurityException { public NoSuchProviderException(String m) { super(m); } }

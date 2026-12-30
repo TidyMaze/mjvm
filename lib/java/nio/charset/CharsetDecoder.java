@@ -1,0 +1,5 @@
+package java.nio.charset;
+import java.nio.*;
+/** Malformed input is always replaced. */
+public class CharsetDecoder { private final Charset c; CharsetDecoder(Charset c) { this.c = c; } public final Charset charset() { return c; } public final CharsetDecoder onMalformedInput(CodingErrorAction a) { return this; } public final CharsetDecoder onUnmappableCharacter(CodingErrorAction a) { return this; } public final CharsetDecoder reset() { return this; } public final CharBuffer decode(ByteBuffer b) throws CharacterCodingException { return c.decode(b); } public final float maxCharsPerByte() { return 1; } public final CoderResult flush(CharBuffer o) { return CoderResult.UNDERFLOW; }
+  public final CoderResult decode(ByteBuffer in, CharBuffer out, boolean end) { while (in.hasRemaining()) { int p = in.position(), b = in.get(p) & 255, n = c.kind > 2 ? 2 : c.kind > 0 || b < 0xC0 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4; if (in.remaining() < n) { if (!end) return CoderResult.UNDERFLOW; n = in.remaining(); } if (out.remaining() < (n == 4 ? 2 : 1)) return CoderResult.OVERFLOW; byte[] x = new byte[n]; in.get(x); out.put(new String(x, c)); } return CoderResult.UNDERFLOW; } }

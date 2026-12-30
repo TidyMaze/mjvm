@@ -1,0 +1,2 @@
+package java.io;
+public abstract class FilterReader extends Reader { protected Reader in; protected FilterReader(Reader r) { in = r; } public int read() throws IOException { return in.read(); } public int read(char[] c, int o, int n) throws IOException { return in.read(c, o, n); } public boolean ready() throws IOException { return in.ready(); } public void close() throws IOException { in.close(); } }

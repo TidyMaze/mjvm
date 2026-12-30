@@ -1,4 +1,4 @@
-# Push a tag such as v0.3.0 to make a release.
+# Push a tag such as v0.3.0, or publish a release with a new tag on GitHub: binaries are added to it.
 name: Release
 on:
   push:
@@ -22,6 +22,8 @@ jobs:
           name=mjvm-$GITHUB_REF_NAME-linux-x86_64
           mkdir $name && cp out/mjvm-static $name/mjvm && cp LICENSE README.md $name
           tar czf $name.tar.gz $name && sha256sum $name.tar.gz > $name.tar.gz.sha256
-      - run: gh release create $GITHUB_REF_NAME mjvm-*.tar.gz mjvm-*.sha256 --generate-notes --verify-tag
+      - run: |
+          gh release view $GITHUB_REF_NAME || gh release create $GITHUB_REF_NAME --generate-notes --verify-tag
+          gh release upload $GITHUB_REF_NAME mjvm-*.tar.gz mjvm-*.sha256 --clobber
         env:
           GH_TOKEN: ${{ github.token }}

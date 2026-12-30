@@ -1,2 +1,2 @@
 package java.util.stream;
-public interface BaseStream<T, S extends BaseStream<T, S>> extends AutoCloseable { java.util.Iterator<T> iterator(); default void close() {} }
+public interface BaseStream<T, S extends BaseStream<T, S>> extends AutoCloseable { java.util.Iterator<T> iterator(); default void close() {} default S sequential() { return (S) this; } default S parallel() { return (S) this; } default S unordered() { return (S) this; } default boolean isParallel() { return false; } /** Not run: streams hold nothing to close. */ default S onClose(Runnable r) { return (S) this; } default java.util.Spliterator<T> spliterator() { return java.util.Spliterators.spliteratorUnknownSize(iterator(), 0); } }

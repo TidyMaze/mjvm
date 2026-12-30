@@ -1,0 +1,2 @@
+package java.net;
+public class URISyntaxException extends Exception { private final String in; private final int at; public URISyntaxException(String i, String r, int p) { super(r); in = i; at = p; } public URISyntaxException(String i, String r) { this(i, r, -1); } public String getInput() { return in; } public String getReason() { return super.getMessage(); } public int getIndex() { return at; } public String getMessage() { return getReason() + (at > -1 ? " at index " + at : "") + ": " + in; } }

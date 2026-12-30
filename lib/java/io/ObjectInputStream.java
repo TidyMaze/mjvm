@@ -1,0 +1,3 @@
+package java.io;
+/** Serialization is not supported. */
+public class ObjectInputStream extends InputStream implements ObjectInput { public ObjectInputStream(InputStream o) throws IOException { throw new NotSerializableException("mjvm has no serialization"); } public int read() throws IOException { return -1; } public final Object readObject() throws IOException, ClassNotFoundException { return null; } public void defaultReadObject() throws IOException, ClassNotFoundException {} public int readInt() throws IOException { return 0; } protected Class<?> resolveClass(ObjectStreamClass c) throws IOException, ClassNotFoundException { return null; } }

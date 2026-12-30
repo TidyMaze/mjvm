@@ -1,0 +1,2 @@
+import org.jsoup.*; import org.jsoup.nodes.*;
+public class TJsoup { public static void main(String[] a){ Document d=Jsoup.parse("<title>T</title><p class=x>Hé <b>bold</b> &amp; <a href='/u'>link</a><ul><li>1<li>2</ul>","http://ex.com/"); System.out.println(d.title()); for(Element e:d.select("li, p.x > a")) System.out.println(e.tagName()+":"+e.text()+":"+e.absUrl("href")); System.out.println(d.body().html()); } }

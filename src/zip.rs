@@ -4,15 +4,20 @@ use crate::vm::Global;
 use std::collections::HashMap;
 
 /// Where the bytes of an entry are. Archives stay mapped for the life of the process.
-struct Entry {
-    data: &'static [u8],
-    size: usize,
-    deflated: bool,
+enum Entry {
+    /// Alone, compressed or not. From a jar.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    Whole { data: &'static [u8], size: usize, deflated: bool },
+    /// Part of a group compressed together: number of the group, and position inside.
+    Grouped { group: usize, start: usize, size: usize },
 }
+/// Small classes compress much better together. A group is decompressed when one of them is needed.
+struct Group { packed: &'static [u8], size: usize, content: Option<&'static [u8]> }
 
 #[derive(Default)]
 struct Sources {
     entries: HashMap<Vec<u8>, Entry>,
+    groups: Vec<Group>,
     dirs: Vec<String>,
 }
 static SOURCES: Global<Option<Sources>> = Global::new(None);
@@ -22,12 +27,13 @@ fn sources() -> &'static mut Sources { unsafe { SOURCES.get().get_or_insert_with
 fn le16(b: &[u8], at: usize) -> Option<usize> { Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize) }
 #[cfg(not(target_family = "wasm"))]
 fn le32(b: &[u8], at: usize) -> Option<usize> { Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize) }
+fn be16(b: &[u8], at: usize) -> Option<usize> { Some(u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize) }
 fn be32(b: &[u8], at: usize) -> Option<usize> { Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize) }
 
 /// The first source to define a name wins, as on a class path.
-fn add(name: &[u8], data: &'static [u8], size: usize, deflated: bool) {
+fn add(name: &[u8], entry: Entry) {
     let name = name.strip_suffix(b".class").unwrap_or(name);
-    sources().entries.entry(name.to_vec()).or_insert(Entry { data, size, deflated });
+    sources().entries.entry(name.to_vec()).or_insert(entry);
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -42,22 +48,30 @@ fn add_zip(b: &'static [u8]) -> Option<()> {
         let name = b.get(at + 46..at + 46 + name_len)?;
         let start = local + 30 + le16(b, local + 26)? + le16(b, local + 28)?;
         let data = b.get(start..start + packed)?;
-        if !name.ends_with(b"/") && matches!(method, 0 | 8) { add(name, data, size, method == 8); }
+        if !name.ends_with(b"/") && matches!(method, 0 | 8) { add(name, Entry::Whole { data, size, deflated: method == 8 }); }
         at += 46 + name_len + extra + comment;
     }
     Some(())
 }
 
-/// Indexes the embedded library, as written by tools/Pack.java:
-/// repeated [u16 length][name][u32 packed size][u32 size][bytes].
+/// Indexes the embedded library, as written by tools/Pack.java. It is a list of groups:
+/// [u16 number of classes] then for each [u16 length][name][u32 size], then [u32 packed size][bytes].
 pub fn add_library(b: &'static [u8]) -> Option<()> {
     let mut at = 0;
     while at < b.len() {
-        let n = u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize;
-        let (name, packed, size) = (b.get(at + 2..at + 2 + n)?, be32(b, at + 2 + n)?, be32(b, at + 6 + n)?);
-        at += 10 + n;
-        add(name, b.get(at..at + packed)?, size, packed != size);
-        at += packed;
+        let count = be16(b, at)?;
+        at += 2;
+        let (group, mut start) = (sources().groups.len(), 0);
+        for _ in 0..count {
+            let n = be16(b, at)?;
+            let (name, size) = (b.get(at + 2..at + 2 + n)?, be32(b, at + 2 + n)?);
+            add(name, Entry::Grouped { group, start, size });
+            start += size;
+            at += 6 + n;
+        }
+        let packed = be32(b, at)?;
+        sources().groups.push(Group { packed: b.get(at + 4..at + 4 + packed)?, size: start, content: None });
+        at += 4 + packed;
     }
     Some(())
 }
@@ -70,13 +84,44 @@ pub fn add_path(p: &str) {
     if ok.is_none() { eprintln!("mjvm: cannot read {p}"); }
 }
 
+/// Decompresses a raw or zlib stream which may be followed by other data. Returns the output and the size of the stream.
+pub fn inflate(input: &[u8], raw: bool) -> Option<(Vec<u8>, usize)> {
+    use miniz_oxide::inflate::{core::{decompress, inflate_flags::*, DecompressorOxide}, TINFLStatus};
+    let flags = TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | if raw { 0 } else { TINFL_FLAG_PARSE_ZLIB_HEADER };
+    let mut state = Box::<DecompressorOxide>::default();
+    let mut out = vec![0; (input.len() * 4).max(256)];
+    let (mut read, mut written) = (0, 0);
+    loop {
+        let (status, i, o) = decompress(&mut state, &input[read..], &mut out, written, flags);
+        read += i;
+        written += o;
+        match status {
+            TINFLStatus::Done => { out.truncate(written); return Some((out, read)); }
+            TINFLStatus::HasMoreOutput => out.resize(out.len() * 2, 0),
+            _ => return None,
+        }
+    }
+}
+
+/// Contents of a compressed entry, or of one that is stored as is. Kept forever.
+fn unpack(data: &'static [u8], size: usize, deflated: bool) -> Option<&'static [u8]> {
+    if !deflated { return Some(data); }
+    let v = miniz_oxide::inflate::decompress_to_vec_with_limit(data, size).ok()?;
+    (v.len() == size).then(|| &*Box::leak(v.into_boxed_slice()))
+}
+
 /// Finds a class (internal name, no suffix) or a resource.
 /// The result lives forever: classes keep pointers into their bytes.
 pub fn find(name: &[u8], class: bool) -> Option<&'static [u8]> {
-    if let Some(e) = sources().entries.get(name) {
-        if !e.deflated { return Some(e.data); }
-        let v = miniz_oxide::inflate::decompress_to_vec_with_limit(e.data, e.size).ok()?;
-        return (v.len() == e.size).then(|| &*Box::leak(v.into_boxed_slice()));
+    let s = sources();
+    match s.entries.get(name) {
+        Some(&Entry::Whole { data, size, deflated }) => return unpack(data, size, deflated),
+        Some(&Entry::Grouped { group, start, size }) => {
+            let g = &mut s.groups[group];
+            if g.content.is_none() { g.content = unpack(g.packed, g.size, g.packed.len() != g.size); }
+            return g.content?.get(start..start + size);
+        }
+        None => {}
     }
     let name = std::str::from_utf8(name).ok()?;
     sources().dirs.iter().find_map(|d| std::fs::read(format!("{d}/{name}{}", if class { ".class" } else { "" })).ok())

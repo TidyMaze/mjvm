@@ -255,6 +255,34 @@ unsafe fn boxed_field(o: *mut Obj, f: &Field) -> *mut Obj {
     b
 }
 
+/// How much input the last call to `inflate0` read.
+static INFLATED: Global<i32> = Global::new(0);
+/// Random bits from the operating system.
+fn random() -> i64 {
+    #[cfg(unix)]
+    {
+        let mut b = [0; 8];
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() { return i64::from_ne_bytes(b); }
+    }
+    // The standard library seeds this from the page's crypto.getRandomValues.
+    std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), now_ns()) as i64
+}
+/// Case mapping, for characters that map to a single one.
+fn one_char(c: i32, f: impl Fn(char) -> String) -> i32 {
+    let Some(from) = char::from_u32(c as u32) else { return c };
+    let to = f(from);
+    let mut it = to.chars();
+    match (it.next(), it.next()) { (Some(x), None) => x as i32, _ => c }
+}
+fn primitive_name(t: u8) -> &'static str {
+    match t { b'Z' => "boolean", b'V' => "void", t => ["byte", "char", "short", "int", "long", "float", "double"][type_index(t)] }
+}
+unsafe fn byte_array(b: Option<&[u8]>) -> Val {
+    let Some(b) = b else { return Val::ZERO };
+    let o = newarr(load_class(b"[B"), b.len() as c_int);
+    if !o.is_null() { Obj::slice::<u8>(o).copy_from_slice(b); }
+    Val::obj(o)
+}
 /// Bounds of a string or array copy, as `offset..offset + n` within `len`.
 fn in_bounds(off: i32, n: i32, len: u32) -> bool { off >= 0 && n >= 0 && off as i64 + n as i64 <= len as i64 }
 
@@ -422,6 +450,15 @@ natives! {
             Val::bool(x == y || (!y.is_null() && (*y).cls == vm.string && chars(x) == chars(y)))
         },
     }
+    "java/util/zip/Inflater" {
+        "inflate0" => |a| {
+            let input = &Obj::slice::<u8>(a.a(0))[a.i(1) as usize..(a.i(1) + a.i(2)) as usize];
+            match crate::zip::inflate(input, a.i(3) != 0) { Some((out, used)) => { *INFLATED.get() = used as i32; byte_array(Some(&out)) } None => Val::ZERO }
+        },
+        "used0" => |a| Val::int(*INFLATED.get()),
+    }
+    "java/util/zip/GZIPOutputStream" { "deflate0" => |a| byte_array(Some(&miniz_oxide::deflate::compress_to_vec(Obj::slice::<u8>(a.a(0)), a.i(1) as u8))) }
+    "java/security/SecureRandom" { "next0" => |a| Val::long(random()) }
     "java/lang/Integer" { "toString" => |a| { let mut v = vec![]; push_int(&mut v, a.i(0) as i64); Val::obj(string16(&v)) } }
     "java/lang/Long" { "toString" => |a| { let mut v = vec![]; push_int(&mut v, a.j(0)); Val::obj(string16(&v)) } }
     "java/lang/Float" {
@@ -478,7 +515,10 @@ natives! {
         "hypot" => |a| Val::double(a.d(0).hypot(a.d(2))),
     }
     "java/lang/Class" {
-        "getName" => |a| Val::obj(string(&dotted(&text((*class_of(&a)).name)))),
+        "getName" => |a| {
+            let k = &*class_of(&a);
+            Val::obj(string(&if k.elem.is_null() && k.etype != 0 { primitive_name(k.etype).into() } else { dotted(&text(k.name)) }))
+        },
         "getSimpleName" => |a| {
             let (mut k, mut dims) = (class_of(&a), 0);
             while !(*k).elem.is_null() { k = (*k).elem; dims += 1; }
@@ -491,8 +531,7 @@ natives! {
                         _ => base,
                     }.to_string()
                 }
-                b'Z' => "boolean".into(),
-                t => ["byte", "char", "short", "int", "long", "float", "double"][type_index(t)].into(),
+                t => primitive_name(t).into(),
             };
             Val::obj(string(&(name + &"[]".repeat(dims))))
         },
@@ -501,16 +540,32 @@ natives! {
         "isInterface" => |a| Val::bool((*class_of(&a)).flags & ACC_INTERFACE != 0),
         "isArray" => |a| Val::bool(!(*class_of(&a)).elem.is_null()),
         "getComponentType" => |a| { let e = (*class_of(&a)).elem; Val::obj(if e.is_null() { null_mut() } else { mirror(e) }) },
-        "getEnumConstants" => |a| { let f = find_field(class_of(&a), "$VALUES"); if f.is_null() { Val::ZERO } else { (*f).sv } },
+        "values0" => |a| { let f = find_field(class_of(&a), "$VALUES"); if f.is_null() { Val::ZERO } else { (*f).sv } },
         "newArray" => |a| Val::obj(newarr(arrayof(class_of(&a)), a.i(1))),
-        "res0" => |a| match crate::zip::find(a.str(0).as_bytes(), false) {
-            None => Val::ZERO,
-            Some(b) => {
-                let o = newarr(load_class(b"[B"), b.len() as c_int);
-                if !o.is_null() { Obj::slice::<u8>(o).copy_from_slice(b); }
-                Val::obj(o)
-            }
+        "res0" => |a| byte_array(crate::zip::find(a.str(0).as_bytes(), false)),
+        // What java.lang.reflect is built on: the rest is Java, including the bytecode it generates for calls.
+        "bytes0" => |a| byte_array(crate::zip::find(bytes((*class_of(&a)).name), true)),
+        "load0" => |a| { let k = load_class(a.str(0).as_bytes()); Val::obj(if k.is_null() { null_mut() } else { mirror(k) }) },
+        "primitive0" => |a| Val::obj(mirror(primitive(a.i(0) as u8))),
+        "flags0" => |a| Val::int((*class_of(&a)).flags as i32),
+        "primitive1" => |a| { let k = &*class_of(&a); Val::int(if k.elem.is_null() { k.etype as i32 } else { 0 }) },
+        "initialized0" => |a| Val::bool((*class_of(&a)).state == C_DONE),
+        "interfaces0" => |a| {
+            let k = &*class_of(&a);
+            let o = newarr(arrayof(vm.class_c), k.nifs);
+            if !o.is_null() { for (to, &i) in Obj::slice::<*mut Obj>(o).iter_mut().zip(slice(k.ifs, k.nifs).iter()) { *to = mirror(i); } }
+            Val::obj(o)
         },
+        "define0" => |a| { let k = define(Obj::slice::<u8>(a.a(0))); Val::obj(if k.is_null() { null_mut() } else { mirror(k) }) },
+        "allocate0" => |a| { let k = class_of(&a); Val::obj(alloc(k, (*k).isize)) },
+    }
+    "java/lang/Character" {
+        // 1: letter, 2: upper case, 4: lower case, 8: digit or number, 16: white space
+        "props" => |a| Val::int(char::from_u32(a.i(0) as u32).map_or(0, |c| {
+            c.is_alphabetic() as i32 | (c.is_uppercase() as i32) << 1 | (c.is_lowercase() as i32) << 2 | (c.is_numeric() as i32) << 3 | (c.is_whitespace() as i32) << 4
+        })),
+        "upper" => |a| Val::int(one_char(a.i(0), |c| c.to_uppercase().collect())),
+        "lower" => |a| Val::int(one_char(a.i(0), |c| c.to_lowercase().collect())),
     }
     "java/lang/Throwable" {
         "fillInStackTrace" => |a| { fill_trace(a.a(0)); Val::obj(a.a(0)) },

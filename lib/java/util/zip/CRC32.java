@@ -1,0 +1,2 @@
+package java.util.zip;
+public class CRC32 implements Checksum { private int c = -1; private static final int[] T = new int[256]; static { for (int i = 0; i < 256; i++) { int r = i; for (int k = 0; k < 8; k++) r = r >>> 1 ^ (r & 1) * 0xEDB88320; T[i] = r; } } public void update(int b) { c = T[(c ^ b) & 255] ^ c >>> 8; } public void update(byte[] b, int o, int n) { for (int i = o; i < o + n; i++) update(b[i]); } public long getValue() { return ~c & 0xffffffffL; } public void reset() { c = -1; } }

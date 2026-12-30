@@ -1,0 +1,2 @@
+package java.lang;
+public class Package { private final String n; Package(String n) { this.n = n; } public String getName() { return n; } public String getImplementationVersion() { return null; } public String getSpecificationVersion() { return null; } public String getImplementationTitle() { return null; } public String toString() { return "package " + n; } public int hashCode() { return n.hashCode(); } public boolean equals(Object o) { return o instanceof Package p && p.n.equals(n); } }

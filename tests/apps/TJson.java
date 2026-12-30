@@ -1,0 +1,2 @@
+import org.json.*;
+public class TJson { public static void main(String[] a){ JSONObject o=new JSONObject("{\"x\":[1,2,{\"y\":\"z\"}],\"k\":1.25}"); System.out.println(o.getJSONArray("x").getJSONObject(2).getString("y")); o.put("l",new JSONArray().put(1).put("deux")); System.out.println(o.getJSONArray("l").toString(2)); System.out.println(o.getDouble("k")+" "+o.length()); System.out.println(XML.toJSONObject("<a><b>1</b><b>2</b></a>")); } }

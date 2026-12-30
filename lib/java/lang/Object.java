@@ -12,4 +12,5 @@ public class Object {
   public final void wait() throws InterruptedException { wait0(0); }
   public final void wait(long ms) throws InterruptedException { wait0(ms); }
   protected void finalize() throws Throwable {}
+  public final void wait(long ms, int ns) throws InterruptedException { wait0(ns > 0 ? ms + 1 : ms); }
 }

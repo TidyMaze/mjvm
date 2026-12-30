@@ -1,0 +1,3 @@
+package java.security;
+/** Seeded from the operating system. */
+public class SecureRandom extends java.util.Random { public SecureRandom() { super(seed()); } public SecureRandom(byte[] b) { this(); } private static native long next0(); private static long seed() { return next0(); } protected int next(int b) { return (int) (next0() >>> 64 - b); } public String getAlgorithm() { return "NativePRNG"; } public byte[] generateSeed(int n) { byte[] b = new byte[n]; nextBytes(b); return b; } public static SecureRandom getInstanceStrong() { return new SecureRandom(); } public static SecureRandom getInstance(String a) { return new SecureRandom(); } public void setSeed(long s) {} }

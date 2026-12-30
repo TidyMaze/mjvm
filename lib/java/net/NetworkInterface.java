@@ -1,0 +1,2 @@
+package java.net;
+public final class NetworkInterface { private NetworkInterface() {} public static NetworkInterface getByName(String n) throws SocketException { return null; } public static NetworkInterface getByInetAddress(InetAddress a) throws SocketException { return null; } public static java.util.Enumeration<NetworkInterface> getNetworkInterfaces() throws SocketException { return java.util.Collections.emptyEnumeration(); } }

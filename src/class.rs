@@ -92,6 +92,20 @@ unsafe fn primitive_array(t: u8) -> *mut Class {
     k
 }
 
+/// Class object of a primitive type, or of void.
+pub unsafe fn primitive(t: u8) -> *mut Class { (*primitive_array(t)).elem }
+
+/// Class from the bytes of a class file, generated or read by the program.
+pub unsafe fn define(b: &[u8]) -> *mut Class {
+    match parse(Box::leak(b.to_vec().into_boxed_slice())) {
+        Ok(k) => k,
+        Err(Malformed) => {
+            if vm.exc.is_null() { throw("java/lang/ClassFormatError", None); }
+            null_mut()
+        }
+    }
+}
+
 /// Loads a class by internal name: `a/B`, `[I` or `[La/B;`.
 /// Returns null with a pending exception when it cannot be found.
 pub unsafe fn load_class(name: &[u8]) -> *mut Class {

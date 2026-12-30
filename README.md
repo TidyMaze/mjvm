@@ -2,10 +2,11 @@
 
 # ☕ mjvm
 
-**A whole JVM in under 1 MB. JIT included.**
+**A whole JVM in about 1 MB. JIT included.**
 
 Written from scratch in Rust. Runs modern Java 21 on Linux and in your browser.
 
+[![CI](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml/badge.svg)](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ff5a36)
 ![Rust](https://img.shields.io/badge/Rust-~6.5k_lines-dea584)
 ![Dependencies](https://img.shields.io/badge/dependencies-3_small_crates-2ea043)
@@ -21,8 +22,9 @@ Hello!
 ```
 
 - ⚡ **Fast.** Two JITs, x86-64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 930 KB binary holds the VM, the JIT, the GC and the Java library.
+- 🪶 **Tiny.** One 1.07 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, green threads, `CompletableFuture`.
+- 📦 **Real libraries.** Gson, jsoup, picocli, ANTLR, Rhino and more run unmodified, straight from Maven Central.
 - 🌍 **Runs in the browser.** The VM compiles your hot Java methods to WebAssembly on the fly.
 - 🦀 **Rust.** Class files, jars and generated code are written and read with bounds checks. `unsafe` is for what a JVM cannot avoid: raw objects, frames, and running that code.
 - 🔬 **Checked against the real thing.** Hundreds of random Java programs, output compared with HotSpot.
@@ -75,6 +77,18 @@ Hello World, from launch to exit: about **3 ms** for mjvm, about **45 ms** for H
 
 One machine, Linux x86-64, median of 5 runs, JIT warm-up included. Reproduce with `make bench`. HotSpot is far more complete, and pulls ahead on large, long-running programs.
 
+## 📦 Real programs
+
+Reflection, annotations, dynamic proxies and `java.time` are there, so existing jars work as they are. A small program using each of these prints the same thing as on HotSpot, and CI checks it at every push:
+
+| | |
+|---|---|
+| **Parsers** | Gson, org.json, jsoup, ANTLR, commonmark, Commons CSV |
+| **Languages in the JVM** | Rhino (JavaScript), LuaJ (Lua), ASM (bytecode) |
+| **Tools** | picocli, Commons Lang, Commons Math, Commons Codec |
+
+This covers what those programs use, not every feature of every library.
+
 ## 🧠 How it works
 
 ```mermaid
@@ -101,12 +115,13 @@ flowchart LR
 | `src/native.rs`, `io.rs` | Native methods; files and sockets |
 | `src/zip.rs` | Jars, embedded library |
 | `src/cli.rs`, `web.rs` | Command line; functions the page calls |
-| `lib/`, `lib-http/` | The Java library, in Java: collections, streams, concurrency, `BigInteger`, regex, files, sockets, `HttpServer` |
+| `lib/`, `lib-http/` | The Java library, in Java: collections, streams, concurrency, reflection, `java.time`, `BigInteger`, regex, files, sockets, `HttpServer` |
 
 ## 🧪 Testing
 
 ```bash
 make test        # every test program must print exactly what HotSpot prints
+make test-apps   # programs using real libraries, downloaded from Maven Central
 make fuzz        # random Java programs: JIT vs interpreter vs HotSpot
 make test-wasm   # in WebAssembly: needs Node.js, and rustup target add wasm32-wasip1
 make site        # demo page, in out/site
@@ -119,6 +134,7 @@ make site        # demo page, in out/site
 - [x] x86-64 JIT with inlining
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
+- [x] Reflection, `java.time`, real-world libraries
 - [x] Rewritten from C to Rust, at about the same speed
 
 ## ⚠️ What it is not
@@ -128,7 +144,9 @@ A learning project, not a drop-in replacement for your production JVM.
 - No bytecode verifier: do not run untrusted `.class` files.
 - Green threads share one core: concurrency, not parallelism.
 - Native JIT on x86-64 only, tested on Linux.
-- No reflection, `java.time`, HTTPS or HTTP client. Text is always UTF-8.
+- No JDBC, serialization, HTTPS or HTTP client. `MethodHandle` exists only behind lambdas and records.
+- Time zones: UTC and fixed offsets. Dates and numbers are formatted in English.
+- Weak and soft references are never cleared. Class loaders share one namespace.
 - `TreeMap` sub-maps are copies, not views. Sockets are IPv4 and polled.
 - No files or sockets in WebAssembly.
 

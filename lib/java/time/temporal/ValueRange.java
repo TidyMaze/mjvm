@@ -1,0 +1,2 @@
+package java.time.temporal;
+public final class ValueRange { private final long a, b; private ValueRange(long a, long b) { this.a = a; this.b = b; } public static ValueRange of(long a, long b) { return new ValueRange(a, b); } public long getMinimum() { return a; } public long getMaximum() { return b; } public boolean isValidValue(long v) { return v >= a && v <= b; } public boolean equals(Object o) { return o instanceof ValueRange r && r.a == a && r.b == b; } public int hashCode() { return (int) (a * 31 + b); } public String toString() { return a + " - " + b; } }

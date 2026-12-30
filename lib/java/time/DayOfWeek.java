@@ -1,0 +1,5 @@
+package java.time;
+import java.time.format.TextStyle; import java.time.temporal.*;
+public enum DayOfWeek implements TemporalAccessor, TemporalAdjuster { MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, SUNDAY; public static DayOfWeek of(int d) { if (d < 1 || d > 7) throw new DateTimeException("Invalid value for DayOfWeek: " + d); return values()[d - 1]; } public int getValue() { return ordinal() + 1; } public DayOfWeek plus(long n) { return values()[(int) Math.floorMod(ordinal() + n, 7L)]; } public DayOfWeek minus(long n) { return plus(-n); }
+  public long getLong(TemporalField f) { if (f != ChronoField.DAY_OF_WEEK) throw new UnsupportedTemporalTypeException("Unsupported field: " + f); return getValue(); } public boolean isSupported(TemporalField f) { return f == ChronoField.DAY_OF_WEEK; } public Temporal adjustInto(Temporal t) { return t.with(ChronoField.DAY_OF_WEEK, getValue()); } public static DayOfWeek from(TemporalAccessor t) { return of(t.get(ChronoField.DAY_OF_WEEK)); } public String getDisplayName(TextStyle s, java.util.Locale l) { return TextStyle.mjvm(name(), s); }
+}

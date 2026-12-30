@@ -1,0 +1,2 @@
+package java.io;
+public class LineNumberReader extends BufferedReader { private int n; public LineNumberReader(Reader r) { super(r); } public LineNumberReader(Reader r, int s) { super(r, s); } public int getLineNumber() { return n; } public void setLineNumber(int x) { n = x; } public String readLine() throws IOException { String s = super.readLine(); if (s != null) n++; return s; } public int read() throws IOException { int c = super.read(); if (c == '\n') n++; return c; } }

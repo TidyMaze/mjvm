@@ -10,4 +10,5 @@ public abstract class InputStream implements Closeable {
   public long transferTo(OutputStream o) throws IOException { byte[] b = new byte[8192]; long t = 0; for (int r; (r = read(b)) >= 0; t += r) o.write(b, 0, r); return t; }
   public void mark(int n) {} public void reset() throws IOException { throw new IOException("mark/reset not supported"); } public boolean markSupported() { return false; }
   public void close() throws IOException {}
+public int readNBytes(byte[] b, int o, int n) throws IOException { int k = 0, x; while (k < n && (x = read(b, o + k, n - k)) > 0) k += x; return k; } public void skipNBytes(long n) throws IOException { while (n > 0) { long k = skip(n); if (k <= 0) { if (read() < 0) throw new EOFException(); k = 1; } n -= k; } } public static InputStream nullInputStream() { return new ByteArrayInputStream(new byte[0]); }
 }

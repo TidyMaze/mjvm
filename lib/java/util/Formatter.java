@@ -1,0 +1,3 @@
+package java.util;
+import java.io.*;
+public final class Formatter implements Closeable, Flushable { private final Appendable a; public Formatter() { this(new StringBuilder()); } public Formatter(Appendable a) { this.a = a; } public Formatter(Locale l) { this(); } public Formatter(Appendable a, Locale l) { this(a); } public Formatter format(String f, Object... x) { try { a.append(String.format(f, x)); } catch (IOException e) {} return this; } public Formatter format(Locale l, String f, Object... x) { return format(f, x); } public Appendable out() { return a; } public Locale locale() { return Locale.US; } public String toString() { return a.toString(); } public void flush() {} public void close() {} }

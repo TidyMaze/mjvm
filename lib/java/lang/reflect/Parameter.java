@@ -1,0 +1,5 @@
+package java.lang.reflect;
+import java.lang.annotation.Annotation;
+public final class Parameter implements AnnotatedElement { private final Executable e; private final int i; Parameter(Executable e, int i) { this.e = e; this.i = i; }
+  public boolean isNamePresent() { return e.info.parNames != null; } public String getName() { return isNamePresent() && e.info.parNames[i] != null ? e.info.parNames[i] : "arg" + i; } public Class<?> getType() { return e.params()[i]; } public Type getParameterizedType() { Type[] t = e.getGenericParameterTypes(); return t.length == e.params().length ? t[i] : getType(); } public Executable getDeclaringExecutable() { return e; }
+  public Annotation[] getAnnotations() { return e.getParameterAnnotations()[i]; } public Annotation[] getDeclaredAnnotations() { return getAnnotations(); } public boolean isVarArgs() { return e.isVarArgs() && i == e.getParameterCount() - 1; } public String toString() { return getParameterizedType().getTypeName() + " " + getName(); } }

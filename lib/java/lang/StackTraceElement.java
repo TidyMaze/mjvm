@@ -1,2 +1,5 @@
 package java.lang;
-public final class StackTraceElement {}
+public final class StackTraceElement implements java.io.Serializable { private final String c, m, f; private final int l; public StackTraceElement(String c, String m, String f, int l) { this.c = c; this.m = m; this.f = f; this.l = l; } public String getClassName() { return c; } public String getMethodName() { return m; } public String getFileName() { return f; } public int getLineNumber() { return l; } public boolean isNativeMethod() { return l == -2; }
+  /** From a line such as "\tat a.B.c(B.java:12)". */
+  static StackTraceElement parse(String s) { s = s.substring(4); int p = s.lastIndexOf('('), d = s.lastIndexOf('.', p), k = s.lastIndexOf(':'); String f = s.substring(p + 1, s.length() - 1); return new StackTraceElement(s.substring(0, d), s.substring(d + 1, p), k > p ? s.substring(p + 1, k) : f.endsWith(".java") ? f : null, k > p ? Integer.parseInt(s.substring(k + 1, s.length() - 1)) : -1); }
+  public String toString() { return c + "." + m + "(" + (f == null ? "Unknown Source" : l < 0 ? f : f + ":" + l) + ")"; } public boolean equals(Object o) { return o instanceof StackTraceElement e && toString().equals(e.toString()); } public int hashCode() { return toString().hashCode(); } }

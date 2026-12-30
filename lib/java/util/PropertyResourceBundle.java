@@ -1,0 +1,2 @@
+package java.util;
+public class PropertyResourceBundle extends ResourceBundle { private final Properties p = new Properties(); public PropertyResourceBundle(java.io.InputStream i) throws java.io.IOException { p.load(new java.io.InputStreamReader(i)); } public Object handleGetObject(String k) { return p.get(k); } public Enumeration<String> getKeys() { Set<String> s = new HashSet<>(p.stringPropertyNames()); if (parent != null) s.addAll(parent.keySet()); return Collections.enumeration(s); } }

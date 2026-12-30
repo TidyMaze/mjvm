@@ -1,2 +1,2 @@
 package java.nio.charset;
-public final class StandardCharsets { public static final Charset UTF_8 = new Charset("UTF-8"), US_ASCII = new Charset("US-ASCII"); }
+public final class StandardCharsets { public static final Charset UTF_8 = new Charset("UTF-8", 0, "UTF8"), US_ASCII = new Charset("US-ASCII", 1, "ASCII", "ISO646-US"), ISO_8859_1 = new Charset("ISO-8859-1", 2, "ISO8859_1", "latin1", "ISO8859-1"), UTF_16 = new Charset("UTF-16", 3, "UTF_16"), UTF_16BE = new Charset("UTF-16BE", 4), UTF_16LE = new Charset("UTF-16LE", 5); static final Charset[] ALL = { UTF_8, US_ASCII, ISO_8859_1, UTF_16, UTF_16BE, UTF_16LE }; }

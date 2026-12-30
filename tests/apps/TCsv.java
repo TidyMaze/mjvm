@@ -1,0 +1,2 @@
+import org.apache.commons.csv.*; import java.io.*;
+public class TCsv { public static void main(String[] a) throws Exception { for(CSVRecord r:CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build().parse(new StringReader("id,name\n1,\"A, B\"\n2,\"x\"\"y\"\n"))) System.out.println(r.get("id")+"|"+r.get("name")+"|"+r.size()); StringWriter w=new StringWriter(); try(CSVPrinter p=new CSVPrinter(w,CSVFormat.EXCEL)){p.printRecord("a,b",1,null,"q\"");} System.out.println(w); } }

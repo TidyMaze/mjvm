@@ -1,0 +1,3 @@
+package java.util;
+import java.util.function.*;
+public interface Spliterator<T> { int ORDERED = 16, DISTINCT = 1, SORTED = 4, SIZED = 64, NONNULL = 256, IMMUTABLE = 1024, CONCURRENT = 4096, SUBSIZED = 16384; boolean tryAdvance(Consumer<? super T> c); default void forEachRemaining(Consumer<? super T> c) { while (tryAdvance(c)); } Spliterator<T> trySplit(); long estimateSize(); int characteristics(); default long getExactSizeIfKnown() { return (characteristics() & SIZED) == 0 ? -1 : estimateSize(); } default boolean hasCharacteristics(int c) { return (characteristics() & c) == c; } default Comparator<? super T> getComparator() { throw new IllegalStateException(); } }

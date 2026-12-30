@@ -1,0 +1,2 @@
+package java.io;
+public abstract class FilterWriter extends Writer { protected Writer out; protected FilterWriter(Writer w) { out = w; } public void write(int c) throws IOException { out.write(c); } public void write(char[] c, int o, int n) throws IOException { out.write(c, o, n); } public void write(String s, int o, int n) throws IOException { out.write(s, o, n); } public void flush() throws IOException { out.flush(); } public void close() throws IOException { out.close(); } }

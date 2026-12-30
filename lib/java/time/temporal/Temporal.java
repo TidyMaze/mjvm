@@ -1,0 +1,2 @@
+package java.time.temporal;
+public interface Temporal extends TemporalAccessor { Temporal with(TemporalField f, long v); default Temporal with(TemporalAdjuster a) { return a.adjustInto(this); } default boolean isSupported(TemporalUnit u) { return true; } Temporal plus(long n, TemporalUnit u); default Temporal minus(long n, TemporalUnit u) { return plus(-n, u); } long until(Temporal t, TemporalUnit u); default Temporal plus(TemporalAmount a) { throw new UnsupportedOperationException(); } default Temporal minus(TemporalAmount a) { throw new UnsupportedOperationException(); } }

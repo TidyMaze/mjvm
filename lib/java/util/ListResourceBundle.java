@@ -1,0 +1,2 @@
+package java.util;
+public abstract class ListResourceBundle extends ResourceBundle { private Map<String, Object> m; protected abstract Object[][] getContents(); private Map<String, Object> m() { if (m == null) { m = new HashMap<>(); for (Object[] o : getContents()) m.put((String) o[0], o[1]); } return m; } public final Object handleGetObject(String k) { return m().get(k); } public Enumeration<String> getKeys() { return Collections.enumeration(m().keySet()); } }

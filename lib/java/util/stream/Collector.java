@@ -1,3 +1,4 @@
 package java.util.stream;
-import java.util.function.*;
-public interface Collector<T, A, R> { Supplier<A> supplier(); BiConsumer<A, T> accumulator(); Function<A, R> finisher(); record Of<T, A, R>(Supplier<A> supplier, BiConsumer<A, T> accumulator, Function<A, R> finisher) implements Collector<T, A, R> {} }
+import java.util.*; import java.util.function.*;
+public interface Collector<T, A, R> { enum Characteristics { CONCURRENT, UNORDERED, IDENTITY_FINISH } Supplier<A> supplier(); BiConsumer<A, T> accumulator(); Function<A, R> finisher(); default BinaryOperator<A> combiner() { throw new UnsupportedOperationException(); } default Set<Characteristics> characteristics() { return Set.of(); } record Of<T, A, R>(Supplier<A> supplier, BiConsumer<A, T> accumulator, Function<A, R> finisher) implements Collector<T, A, R> {}
+  static <T, R> Collector<T, R, R> of(Supplier<R> s, BiConsumer<R, T> a, BinaryOperator<R> c, Characteristics... k) { return new Of<>(s, a, x -> x); } static <T, A, R> Collector<T, A, R> of(Supplier<A> s, BiConsumer<A, T> a, BinaryOperator<A> c, Function<A, R> f, Characteristics... k) { return new Of<>(s, a, f); } }

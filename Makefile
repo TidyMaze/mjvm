@@ -12,11 +12,11 @@ static: out/lib.bin
 	cargo build --release --target x86_64-unknown-linux-musl
 	cp target/x86_64-unknown-linux-musl/release/mjvm out/mjvm-static
 # The Java library, embedded in the binary
-out/lib.bin: $(LIB) $(HTTP) tools/Pack.java
+out/lib.bin: $(LIB) $(HTTP) tools/Pack.java tools/startup.txt
 	rm -rf out/lib; mkdir -p out/lib
 	@javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --patch-module java.base=lib -d out/lib $(LIB)
 	@javac -nowarn -Xlint:none -g:none -XDstringConcat=inline --add-modules jdk.httpserver --patch-module java.base=out/lib --patch-module jdk.httpserver=lib-http -d out/lib $(HTTP)
-	java tools/Pack.java out/lib $@
+	java tools/Pack.java out/lib $@ tools/startup.txt
 out/mjvm.wasm: $(RUST) out/lib.bin
 	cargo build --release --target wasm32-wasip1
 	cp target/wasm32-wasip1/release/mjvm.wasm $@
@@ -29,6 +29,8 @@ site: out/mjvm.wasm
 test: out/mjvm
 	cargo test --release
 	tests/run.sh out/mjvm && tests/run.sh out/mjvm -Xint
+test-apps: out/mjvm
+	tests/apps.sh out/mjvm
 test-wasm: test out/mjvm.wasm
 	tests/wasm.sh
 fuzz: out/mjvm
@@ -37,4 +39,4 @@ bench: out/mjvm
 	bench/run.sh
 clean:
 	rm -rf out target
-.PHONY: static wasm site test test-wasm fuzz bench clean
+.PHONY: static wasm site test test-apps test-wasm fuzz bench clean
