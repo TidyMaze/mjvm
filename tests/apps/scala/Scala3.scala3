@@ -1,0 +1,17 @@
+enum Color(val hex: String):
+  case Red extends Color("f00")
+  case Mix(a: Int) extends Color(s"m$a")
+trait Show[A]:
+  extension (a: A) def show: String
+given Show[Int] with
+  extension (a: Int) def show = s"<$a>"
+case class P(x: Int, y: Int = 1) derives CanEqual
+object TScala3:
+  def main(a: Array[String]): Unit =
+    println(List(Color.Red, Color.Mix(3)).map(_.hex))
+    println(42.show)
+    val u: Int | String = "x"
+    println(u match { case i: Int => i; case s: String => s * 2 })
+    println((1, "a", 2.5).toList)
+    println(P(1).copy(y = 4))
+    println((1 to 5).map(i => i * i).sum)

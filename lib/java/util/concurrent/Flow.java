@@ -1,0 +1,2 @@
+package java.util.concurrent;
+public final class Flow { private Flow() {} public interface Publisher<T> { void subscribe(Subscriber<? super T> s); } public interface Subscriber<T> { void onSubscribe(Subscription s); void onNext(T t); void onError(Throwable e); void onComplete(); } public interface Subscription { void request(long n); void cancel(); } public interface Processor<T, R> extends Subscriber<T>, Publisher<R> {} public static int defaultBufferSize() { return 256; } }

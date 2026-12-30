@@ -122,7 +122,7 @@ pub unsafe fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
             if o.is_null() { return allocated(o); }
             let mut regs = pc.add(1) as *const u16;
             for f in Class::fields(k).iter() {
-                let t = bytes(f.desc)[0];
+                let t = *f.desc as u8;
                 // Little-endian: the low bytes of a slot are the value, whatever its size.
                 std::ptr::copy_nonoverlapping(r.add(*regs as usize) as *const u8, Obj::field::<u8>(o, f.off), type_size(t) as usize);
                 regs = regs.add(if matches!(t, b'J' | b'D') { 2 } else { 1 });

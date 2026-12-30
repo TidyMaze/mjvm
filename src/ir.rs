@@ -73,6 +73,17 @@ impl Ir {
         // SAFETY: argument lists are copied along with their instruction.
         unsafe { args_after(&self.ins[i]) }
     }
+    /// Captured values of a new lambda: virtual register, offset and type index of the field.
+    #[cfg(not(target_family = "wasm"))]
+    pub unsafe fn captures(&self, i: usize) -> Vec<(usize, i32, usize)> {
+        let mut regs = self.args(i).iter();
+        Class::fields(self.ins[i].ptr()).iter().filter_map(|f| {
+            let t = bytes(f.desc)[0];
+            let v = *regs.next()? as usize;
+            if matches!(t, b'J' | b'D') { regs.next(); }
+            Some((v, f.off as i32, type_index(t)))
+        }).collect()
+    }
     #[cfg(not(target_family = "wasm"))]
     pub fn def(&self, i: usize) -> Option<usize> {
         let x = &self.ins[i];

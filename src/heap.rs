@@ -242,7 +242,8 @@ impl Heap {
         }
         self.rover = 0;
         vm.gcbytes = 0;
-        vm.gclimit = self.live_bytes.max(MIN_GC);
+        // Tracing costs as much as what is alive: collect less often when there is a lot.
+        vm.gclimit = (self.live_bytes * 3).max(MIN_GC);
         if vm.trace != 0 { eprintln!("[gc {}] live {} KB", vm.gcs, self.live_bytes >> 10); }
     }
 }

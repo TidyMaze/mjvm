@@ -4,6 +4,8 @@ public final class Class<T> implements Type, GenericDeclaration, AnnotatedElemen
   long ptr;
   /** ClassFile of this class, once needed. */
   public Object reflection;
+  /** Last ClassValue asked for this class, and its value. */
+  ClassValue<?> valueKey; Object value;
   public native String getName(); public native String getSimpleName(); public native boolean isInstance(Object o);
   public native Class<? super T> getSuperclass(); public native boolean isInterface(); public native boolean isArray(); public native Class<?> getComponentType(); public Class<?> componentType() { return getComponentType(); }
   public T[] getEnumConstants() { if (!isEnum()) return null; if (!initialized0()) java.lang.reflect.Accessor.initialize(this); return values0(); } private native T[] values0(); public static native Object newArray(Class<?> c, int n);

@@ -324,6 +324,13 @@ impl Compiler<'_> {
             self.asm.store_imm(RAX, offset_of!(Obj, cls) as i32, k as u64);
             self.asm.rm(D, LOAD, RCX, R15, vm_offset!(epoch));
             self.asm.rm(D, STORE, RCX, RAX, offset_of!(Obj, lw) as i32);
+            if self.ir.op(i) == Op::MKLAM {
+                for (v, offset, t) in self.ir.captures(i) {
+                    let t = &ACCESS[t];
+                    let r = if t.fp { self.fp_get(v, 0) } else { self.get(Q, v, RDX) };
+                    self.asm.rm(t.wide, t.store, r, RAX, offset);
+                }
+            }
             self.set(x.a as usize, RAX);
             let end = self.asm.jmp();
             self.asm.land(full);
@@ -662,7 +669,7 @@ impl Compiler<'_> {
                 }
             }
 
-            Op::NEW => { self.allocate(x, i); result_non_null = true; }
+            Op::NEW | Op::MKLAM => { self.allocate(x, i); result_non_null = true; }
             Op::CAST => self.check_cast(x, i),
             Op::INST => self.instance_of(x, i),
             Op::GCHK => { let r = self.get(Q, a, RAX); self.null_check(a, r, i); }
@@ -690,7 +697,7 @@ impl Compiler<'_> {
                 self.asm.load(RBX, RBX, -8);
                 self.asm.ret();
             }
-            Op::FREM | Op::DREM | Op::FCMPL | Op::FCMPG | Op::DCMPL | Op::DCMPG | Op::NEWARR | Op::CONCAT | Op::MKLAM
+            Op::FREM | Op::DREM | Op::FCMPL | Op::FCMPG | Op::DCMPL | Op::DCMPG | Op::NEWARR | Op::CONCAT
             | Op::MONIN | Op::MONOUT | Op::SYNCIN | Op::SYNCOUT | Op::TYPESW => self.slow(i),
             // Null passes any cast.
             Op::RCAST => { let r = self.get(Q, a, RAX); self.asm.rr(Q, TEST, r, r); self.exit_if(cond::NE, i); }

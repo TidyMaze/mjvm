@@ -22,7 +22,7 @@ Hello!
 ```
 
 - ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 1.12 MB binary holds the VM, the JIT, the GC and the Java library.
+- 🪶 **Tiny.** One 1.14 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, green threads, `CompletableFuture`.
 - 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
 - 🌍 **Runs in the browser.** The VM compiles your hot Java methods to WebAssembly on the fly.
@@ -106,7 +106,7 @@ Reflection, annotations, dynamic proxies, method handles and `java.time` are the
 | | |
 |---|---|
 | **Parsers** | Jackson, Gson, org.json, SnakeYAML, jsoup, ANTLR, commonmark, Commons CSV |
-| **Languages** | Scala 2.13, Clojure (`eval` included), Rhino (JavaScript), LuaJ (Lua) |
+| **Languages** | Scala 2.13 and 3 (with Cats, Cats Effect and fs2), Clojure (`eval` included), Rhino (JavaScript), LuaJ (Lua) |
 | **Tools** | ASM, picocli, Commons Lang, Commons Math, Commons Codec |
 
 This covers what those programs use, not every feature of every library.
