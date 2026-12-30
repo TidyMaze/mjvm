@@ -1,6 +1,7 @@
 //! Data structures. Those that JIT-compiled code reads have a C layout, so that their offsets are known.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering::*};
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::null_mut;
@@ -54,7 +55,9 @@ impl Obj {
     pub unsafe fn data<T>(this: *mut Obj) -> *mut T { (this as *mut u8).add(DATA) as *mut T }
     /// Array contents. The caller must know the element type.
     pub unsafe fn slice<'a, T>(this: *mut Obj) -> &'a mut [T] { std::slice::from_raw_parts_mut(Obj::data(this), (*this).len as usize) }
-    pub unsafe fn owner(this: *mut Obj) -> u32 { (*this).lw >> 20 }
+    /// Header word: 2 bits for the collector, contended, 17 bits of lock count, 12 bits of owner.
+    pub unsafe fn lock_word<'a>(this: *mut Obj) -> &'a AtomicU32 { AtomicU32::from_ptr(&raw mut (*this).lw) }
+    pub unsafe fn owner(this: *mut Obj) -> u32 { Obj::lock_word(this).load(Relaxed) >> 20 }
 }
 
 /// Constant pool entry. Tag 107 is a class reference that has been resolved.
@@ -104,6 +107,7 @@ pub struct ICallEntry {
 #[repr(C)]
 pub struct ICall {
     pub im: *mut Method,
+    /// Entries in use. They never change once written, class last.
     pub n: u32,
     pub e: [ICallEntry; 4],
 }
@@ -127,6 +131,8 @@ pub struct Method {
     pub isclinit: u8,
     pub gen: u8,
     pub over: u8,
+    /// Native that must hold the VM lock.
+    pub locked: bool,
     pub code: *const u8,
     pub clen: u32,
     pub ex: *mut Exc,
@@ -155,6 +161,11 @@ pub struct Ins {
     pub u: u64,
 }
 impl Ins {
+    /// Turns an instruction into its resolved form. Others may be reading it: the opcode comes last.
+    pub unsafe fn resolve(this: *mut Ins, op: u16, u: u64) {
+        (&raw mut (*this).u).write_volatile(u);
+        AtomicU16::from_ptr(&raw mut (*this).op).store(op, Release);
+    }
     pub fn imm(&self) -> i32 { self.u as i32 }
     pub fn target(&self) -> i32 { (self.u >> 32) as i32 }
     pub fn ptr<T>(&self) -> *mut T { self.u as usize as *mut T }
@@ -212,6 +223,7 @@ pub const ACC_PRIVATE: u16 = 2;
 pub const ACC_STATIC: u16 = 8;
 pub const ACC_FINAL: u16 = 16;
 pub const ACC_SYNC: u16 = 32;
+pub const ACC_VOLATILE: u16 = 64;
 pub const ACC_NATIVE: u16 = 256;
 pub const ACC_INTERFACE: u16 = 512;
 pub const ACC_ABSTRACT: u16 = 1024;
@@ -238,6 +250,10 @@ pub struct Thread {
     pub state: u8,
     pub intr: u8,
     pub daemon: u8,
+    /// On a carrier now.
+    pub running: bool,
+    /// How much input its last call to `inflate0` read.
+    pub inflated: i32,
 }
 
 /// Slots below the registers of a frame: method, pc, previous frame.
@@ -274,16 +290,27 @@ pub struct VM {
     pub exc: *mut Obj,
     pub outer: *mut Method,
     pub cur: *mut Thread,
-    pub threads: *mut Thread,
+    /// Owner bits of the current thread in object headers: read by JIT code.
+    pub me: u32,
+    /// Copy of `cores::multi()` for JIT code.
+    pub multi: bool,
     pub resched: u8,
-    pub gcbytes: u64,
-    pub gclimit: u64,
-    pub gcs: c_int,
-    pub nthreads: u32,
+    /// Short time slices since the last turn of the scheduler.
+    pub checks: u8,
+    /// The VM lock, and how many times it is held.
+    pub held: u32,
+    pub guard: Option<std::sync::MutexGuard<'static, ()>>,
+    /// Bytes given to threads and not counted yet in `heap::allocated`.
+    pub allocated: u64,
+    /// Recent results of interface method lookup.
+    pub recent: [Recent; RECENT],
+    /// Text being assembled by a string concatenation.
+    pub buffer: Vec<u16>,
     pub jit: c_int,
     pub trace: c_int,
     pub object: *mut Class,
     pub string: *mut Class,
+    pub chars: *mut Class,
     pub class_c: *mut Class,
     pub thread: *mut Class,
     pub throwable: *mut Class,
@@ -294,19 +321,58 @@ pub struct VM {
     pub ocptr: u32,
 }
 
-/// The VM state. Java threads are green: a single OS thread ever touches it.
-#[allow(non_upper_case_globals)]
-pub static mut vm: VM = VM {
-    limit: null_mut(), r: null_mut(), pc: null_mut(), ret: Val::ZERO, sp: null_mut(), jsp: null_mut(),
-    depth: 0, budget: 0, epoch: 0,
-    run: [Run { cur: null_mut(), end: null_mut(), bend: null_mut() }; NSC],
-    exc: null_mut(), outer: null_mut(), cur: null_mut(), threads: null_mut(), resched: 0,
-    gcbytes: 0, gclimit: 0, gcs: 0, nthreads: 0, jit: 0, trace: 0,
-    object: null_mut(), string: null_mut(), class_c: null_mut(), thread: null_mut(), throwable: null_mut(),
-    oval: 0, omsg: 0, otrace: 0, otptr: 0, ocptr: 0,
-};
+pub const RECENT: usize = 256;
+#[derive(Clone, Copy)]
+pub struct Recent { pub k: *mut Class, pub im: *mut Method, pub m: *mut Method }
 
-/// Module-private global state, single-threaded like the VM itself.
+impl VM {
+    const EMPTY: VM = VM {
+        limit: null_mut(), r: null_mut(), pc: null_mut(), ret: Val::ZERO, sp: null_mut(), jsp: null_mut(),
+        depth: 0, budget: 0, epoch: 0,
+        run: [Run { cur: null_mut(), end: null_mut(), bend: null_mut() }; NSC],
+        exc: null_mut(), outer: null_mut(), cur: null_mut(), me: 0, multi: false, resched: 0, checks: 0,
+        held: 0, guard: None, allocated: 0, recent: [Recent { k: null_mut(), im: null_mut(), m: null_mut() }; RECENT], buffer: Vec::new(), jit: 0, trace: 0,
+        object: null_mut(), string: null_mut(), chars: null_mut(), class_c: null_mut(), thread: null_mut(), throwable: null_mut(),
+        oval: 0, omsg: 0, otrace: 0, otptr: 0, ocptr: 0,
+    };
+    /// State of another carrier: same settings and well-known classes, nothing running.
+    pub fn for_carrier(v: &VM) -> VM {
+        VM {
+            multi: true, epoch: v.epoch, jit: v.jit, trace: v.trace, object: v.object, string: v.string, chars: v.chars, class_c: v.class_c,
+            thread: v.thread, throwable: v.throwable, oval: v.oval, omsg: v.omsg, otrace: v.otrace, otptr: v.otptr, ocptr: v.ocptr,
+            ..VM::EMPTY
+        }
+    }
+}
+static mut FIRST: VM = VM::EMPTY;
+
+/// State of the current carrier (see `cores`).
+#[cfg(unix)]
+#[inline(always)]
+pub fn context() -> *mut VM { CONTEXT.get() }
+#[cfg(unix)]
+thread_local! { static CONTEXT: std::cell::Cell<*mut VM> = const { std::cell::Cell::new(&raw mut FIRST) }; }
+#[cfg(unix)]
+pub fn set_context(v: *mut VM) { CONTEXT.set(v); }
+#[cfg(target_family = "wasm")]
+#[inline(always)]
+pub fn context() -> *mut VM { &raw mut FIRST }
+
+/// `vm.field` is a field of the current carrier's state.
+#[allow(non_upper_case_globals)]
+pub const vm: Current = Current;
+pub struct Current;
+impl std::ops::Deref for Current {
+    type Target = VM;
+    #[inline(always)]
+    fn deref(&self) -> &VM { unsafe { &*context() } }
+}
+impl std::ops::DerefMut for Current {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut VM { unsafe { &mut *context() } }
+}
+
+/// Module-private global state, only used with the VM lock held (see `cores`), or before threads exist.
 pub struct Global<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Global<T> {}
 impl<T> Global<T> {

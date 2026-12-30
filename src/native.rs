@@ -4,12 +4,14 @@
 //! It may allocate freely: collections only happen in the interpreter, between instructions.
 
 use crate::class::*;
+use crate::cores::{self, blocking, publish};
 use crate::heap::{alloc, newarr};
 use crate::io;
-use crate::thread::{spawn, threads, LOCK_COUNT};
+use crate::thread::{release_all, spawn, threads};
 use crate::vm::*;
 use std::ffi::{c_char, c_int};
 use std::ptr::null_mut;
+use std::sync::atomic::{fence, AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicPtr, Ordering::SeqCst};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ---- Output, buffered: flushed when full, before reads and pauses, and at exit
@@ -125,8 +127,7 @@ fn parse_double(s: &str) -> Option<f64> {
 pub struct Concat { pub recipe: *const c_char, pub desc: *const c_char, pub consts: *mut *mut Obj }
 
 pub unsafe fn concat(r: *mut Val, pc: *mut Ins) {
-    static BUF: Global<Vec<u16>> = Global::new(Vec::new());
-    let out = BUF.get();
+    let out = &mut (*context()).buffer;
     out.clear();
     let x = &*((*pc).u as *const Concat);
     let mut regs = pc.add(1) as *const u16;
@@ -181,6 +182,11 @@ impl Args {
     unsafe fn f(&self, n: usize) -> f32 { (*self.0.add(n)).f }
     unsafe fn a(&self, n: usize) -> *mut Obj { (*self.0.add(n)).a }
     unsafe fn str(&self, n: usize) -> String { to_rust(self.a(n)) }
+    /// Memory named by the first two arguments of the natives of `Cells`: object and offset, or minus an address.
+    unsafe fn cell<T>(&self) -> *mut T {
+        let at = self.j(1);
+        if at < 0 { -at as usize as *mut T } else { Obj::field(self.a(0), at as u32) }
+    }
 }
 unsafe fn throw_null() -> Val { throw("java/lang/NullPointerException", None); Val::ZERO }
 unsafe fn out_of_memory() -> Val { throw("java/lang/OutOfMemoryError", Some("Java heap space")); Val::ZERO }
@@ -198,6 +204,7 @@ unsafe fn thread_of(o: *mut Obj) -> Option<*mut Thread> { threads().find(|&t| (*
 unsafe fn notify(o: *mut Obj, all: bool) -> Val {
     if Obj::owner(o) != (*vm.cur).id { throw("java/lang/IllegalMonitorStateException", Some("current thread is not owner")); return Val::ZERO; }
     for t in threads().filter(|&t| (*t).state == T_WAITING && (*t).wobj == o).take(if all { usize::MAX } else { 1 }) { (*t).state = T_RELOCK; }
+    crate::thread::mark_contended(o); // so that unlocking wakes carriers up
     Val::ZERO
 }
 /// Consumes the interrupt flag; true if an InterruptedException is now pending.
@@ -255,8 +262,6 @@ unsafe fn boxed_field(o: *mut Obj, f: &Field) -> *mut Obj {
     b
 }
 
-/// How much input the last call to `inflate0` read.
-static INFLATED: Global<i32> = Global::new(0);
 /// Random bits from the operating system.
 fn random() -> i64 {
     #[cfg(unix)]
@@ -285,6 +290,22 @@ unsafe fn byte_array(b: Option<&[u8]>) -> Val {
 }
 /// Bounds of a string or array copy, as `offset..offset + n` within `len`.
 fn in_bounds(off: i32, n: i32, len: u32) -> bool { off >= 0 && n >= 0 && off as i64 + n as i64 <= len as i64 }
+
+/// Offset of the only field of an object, of this size.
+const fn after_header(size: usize) -> u32 { HDR.next_multiple_of(size as u32) }
+
+/// Natives that read or change what threads share, other than objects: they run with the VM lock held.
+/// The others take it themselves for the part that needs it.
+pub fn needs_lock(class: &[u8], name: &[u8]) -> bool {
+    match class {
+        b"java/lang/Object" => matches!(name, b"notify" | b"notifyAll" | b"wait0"),
+        b"java/lang/Thread" => !matches!(name, b"currentThread" | b"yield" | b"holdsLock" | b"interrupted" | b"processors0"),
+        b"java/lang/System" => name == b"exit",
+        b"java/lang/Class" => matches!(name, b"res0" | b"bytes0"),
+        b"java/io/PrintStream" | b"java/io/FileIO" | b"java/lang/ClassLoader" => true,
+        _ => false,
+    }
+}
 
 /// Declares the table of natives. Each body sees its arguments as `a`.
 macro_rules! natives {
@@ -320,9 +341,10 @@ natives! {
             let (o, t) = (a.a(0), &mut *vm.cur);
             if Obj::owner(o) != t.id { throw("java/lang/IllegalMonitorStateException", Some("current thread is not owner")); return Val::ZERO; }
             if interrupted() { return Val::ZERO; }
+            // Thread.join: the thread may have ended since the caller looked, and will not notify any more.
+            if is_a((*o).cls, vm.thread) && thread_of(o).is_none() { return Val::ZERO; }
             // Release the lock whatever its depth; the scheduler restores it on wake-up.
-            t.cnt = (*o).lw & LOCK_COUNT;
-            (*o).lw &= 1;
+            t.cnt = release_all(o);
             t.state = T_WAITING;
             t.wobj = o;
             t.wake = if a.j(1) != 0 { wake_after(a.j(1)) } else { 0 };
@@ -331,7 +353,7 @@ natives! {
         },
     }
     "java/lang/Thread" {
-        "start0" => |a| { let t = spawn(a.a(0)); if !t.is_null() { (*t).daemon = a.i(1) as u8; } Val::ZERO },
+        "start0" => |a| { let t = spawn(a.a(0)); if !t.is_null() { (*t).daemon = a.i(1) as u8; cores::thread_started(); } Val::ZERO },
         "currentThread" => |a| Val::obj((*vm.cur).obj),
         "isAlive" => |a| Val::bool(thread_of(a.a(0)).is_some()),
         "sleep0" => |a| {
@@ -341,6 +363,7 @@ natives! {
             vm.resched = 1;
             Val::ZERO
         },
+        "processors0" => |a| Val::int(cores::count() as i32),
         "yield" => |a| { vm.resched = 1; Val::ZERO },
         "holdsLock" => |a| Val::bool(Obj::owner(a.a(0)) == (*vm.cur).id),
         "isInterrupted" => |a| Val::bool(thread_of(a.a(0)).is_some_and(|t| (*t).intr != 0)),
@@ -351,6 +374,7 @@ natives! {
             if !matches!(t.state, T_SLEEP | T_WAITING) { t.intr = 1; return Val::ZERO; }
             t.state = if t.state == T_SLEEP { T_RUN } else { T_RELOCK };
             t.wake = 0;
+            cores::wake();
             let pending = vm.exc;
             throw("java/lang/InterruptedException", if t.wobj.is_null() { Some("sleep interrupted") } else { None });
             t.exc = std::mem::replace(&mut vm.exc, pending); // delivered when the thread runs again
@@ -377,20 +401,22 @@ natives! {
                 for i in 0..n as usize {
                     let o = Obj::slice::<*mut Obj>(s)[sp as usize + i];
                     if !o.is_null() && !is_a((*o).cls, dk.elem) { throw("java/lang/ArrayStoreException", None); return Val::ZERO; }
+                    publish();
                     Obj::slice::<*mut Obj>(d)[dp as usize + i] = o;
                 }
                 return Val::ZERO;
             }
             let h = sk.eshift;
+            if sk.etype == 0 { publish(); }
             std::ptr::copy(Obj::data::<u8>(s).add((sp as usize) << h), Obj::data::<u8>(d).add((dp as usize) << h), (n as usize) << h);
             Val::ZERO
         },
         "nanoTime" => |a| Val::long(now_ns()),
         "currentTimeMillis" => |a| Val::long(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_millis() as i64),
         "exit" => |a| { flush(); std::process::exit(a.i(0)) },
-        "gc" => |a| { vm.gcbytes = u64::MAX; Val::ZERO },
+        "gc" => |a| { crate::heap::demand(); Val::ZERO },
         "identityHashCode0" => |a| Val::int((((a.a(0) as u64) >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as i32),
-        "gcCount" => |a| Val::int(vm.gcs),
+        "gcCount" => |a| Val::int(crate::heap::collections() as i32),
     }
     "java/io/PrintStream" {
         "write0" => |a| {
@@ -414,7 +440,7 @@ natives! {
             let (fd, b, off, n) = (a.i(0), a.a(1), a.i(2), a.i(3));
             if fd == 0 { flush(); }
             if !in_bounds(off, n, (*b).len) { return Val::int(-1); }
-            let r = io::read(fd, &mut Obj::slice::<u8>(b)[off as usize..(off + n) as usize]);
+            let r = blocking(|| io::read(fd, &mut Obj::slice::<u8>(b)[off as usize..(off + n) as usize]));
             Val::int(if r == 0 { -1 } else { r })
         },
         "write" => |a| {
@@ -422,7 +448,7 @@ natives! {
             if !in_bounds(off, n, (*b).len) { return Val::int(-1); }
             let data = &Obj::slice::<u8>(b)[off as usize..(off + n) as usize];
             if fd <= 2 { write_out(fd, data); return Val::int(n); }
-            Val::int(io::write(fd, data))
+            Val::int(blocking(|| io::write(fd, data)))
         },
         "stat" => |a| Val::long(match std::fs::metadata(a.str(0)) {
             Err(_) => -1,
@@ -441,9 +467,9 @@ natives! {
             Ok(d) => Val::obj(string_array(&d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>())),
         },
         "listen" => |a| Val::int(io::listen(if a.i(1) != 0 { "127.0.0.1" } else { "0.0.0.0" }, a.i(0) as u16)),
-        "accept" => |a| Val::int(io::accept(a.i(0))),
+        "accept" => |a| Val::int(blocking(|| io::accept(a.i(0)))),
         "port" => |a| Val::int(io::port(a.i(0))),
-        "connect" => |a| Val::int(io::connect(&a.str(0), a.i(1) as u16)),
+        "connect" => |a| { let host = a.str(0); Val::int(blocking(|| io::connect(&host, a.i(1) as u16))) },
     }
     "java/lang/String" {
         "intern" => |a| Val::obj(intern(a.a(0))),
@@ -452,12 +478,67 @@ natives! {
             Val::bool(x == y || (!y.is_null() && (*y).cls == vm.string && chars(x) == chars(y)))
         },
     }
+    "java/util/concurrent/atomic/AtomicInteger" {
+        "getAndAdd" => |a| Val::int(AtomicI32::from_ptr(Obj::field(a.a(0), HDR)).fetch_add(a.i(1), SeqCst)),
+        "getAndSet" => |a| Val::int(AtomicI32::from_ptr(Obj::field(a.a(0), HDR)).swap(a.i(1), SeqCst)),
+        "compareAndSet" => |a| Val::bool(AtomicI32::from_ptr(Obj::field(a.a(0), HDR)).compare_exchange(a.i(1), a.i(2), SeqCst, SeqCst).is_ok()),
+    }
+    "java/util/concurrent/atomic/AtomicLong" {
+        "getAndAdd" => |a| Val::long(AtomicI64::from_ptr(Obj::field(a.a(0), after_header(8))).fetch_add(a.j(1), SeqCst)),
+        "getAndSet" => |a| Val::long(AtomicI64::from_ptr(Obj::field(a.a(0), after_header(8))).swap(a.j(1), SeqCst)),
+        "compareAndSet" => |a| Val::bool(AtomicI64::from_ptr(Obj::field(a.a(0), after_header(8))).compare_exchange(a.j(1), a.j(3), SeqCst, SeqCst).is_ok()),
+    }
+    "java/util/concurrent/atomic/AtomicBoolean" {
+        "compareAndSet" => |a| Val::bool(AtomicI8::from_ptr(Obj::field(a.a(0), HDR)).compare_exchange(a.i(1) as i8, a.i(2) as i8, SeqCst, SeqCst).is_ok()),
+    }
+    "java/util/concurrent/atomic/AtomicReference" {
+        "getAndSet" => |a| Val::obj(AtomicPtr::from_ptr(Obj::field(a.a(0), after_header(size_of::<*mut Obj>()))).swap(a.a(1), SeqCst)),
+        "compareAndSet" => |a| Val::bool(AtomicPtr::from_ptr(Obj::field(a.a(0), after_header(size_of::<*mut Obj>()))).compare_exchange(a.a(1), a.a(2), SeqCst, SeqCst).is_ok()),
+    }
+    "java/util/concurrent/atomic/Cells" {
+        "elements0" => |_a| Val::long(DATA as i64),
+        "reference0" => |_a| Val::int(size_of::<*mut Obj>() as i32),
+        "offset0" => |a| {
+            let f = find_field(class_of(&a), &a.str(1));
+            Val::long(if (*f).flags & ACC_STATIC != 0 { -(&raw const (*f).sv as i64) } else { (*f).off as i64 })
+        },
+        "get" => |a| Val::long(match a.i(3) {
+            1 => AtomicI8::from_ptr(a.cell()).load(SeqCst) as i64,
+            2 => AtomicI16::from_ptr(a.cell()).load(SeqCst) as i64,
+            4 => AtomicI32::from_ptr(a.cell()).load(SeqCst) as i64,
+            _ => AtomicI64::from_ptr(a.cell()).load(SeqCst),
+        }),
+        "put" => |a| {
+            let v = a.j(4);
+            match a.i(3) {
+                1 => AtomicI8::from_ptr(a.cell()).store(v as i8, SeqCst),
+                2 => AtomicI16::from_ptr(a.cell()).store(v as i16, SeqCst),
+                4 => AtomicI32::from_ptr(a.cell()).store(v as i32, SeqCst),
+                _ => AtomicI64::from_ptr(a.cell()).store(v, SeqCst),
+            }
+            Val::ZERO
+        },
+        "cas" => |a| {
+            let (from, to) = (a.j(4), a.j(6));
+            Val::bool(match a.i(3) {
+                1 => AtomicI8::from_ptr(a.cell()).compare_exchange(from as i8, to as i8, SeqCst, SeqCst).is_ok(),
+                2 => AtomicI16::from_ptr(a.cell()).compare_exchange(from as i16, to as i16, SeqCst, SeqCst).is_ok(),
+                4 => AtomicI32::from_ptr(a.cell()).compare_exchange(from as i32, to as i32, SeqCst, SeqCst).is_ok(),
+                _ => AtomicI64::from_ptr(a.cell()).compare_exchange(from, to, SeqCst, SeqCst).is_ok(),
+            })
+        },
+        "getObject" => |a| Val::obj(AtomicPtr::from_ptr(a.cell()).load(SeqCst)),
+        "putObject" => |a| { AtomicPtr::from_ptr(a.cell()).store(a.a(3), SeqCst); Val::ZERO },
+        "casObject" => |a| Val::bool(AtomicPtr::from_ptr(a.cell()).compare_exchange(a.a(3), a.a(4), SeqCst, SeqCst).is_ok()),
+        "swapObject" => |a| Val::obj(AtomicPtr::from_ptr(a.cell()).swap(a.a(3), SeqCst)),
+        "fence" => |_a| { fence(SeqCst); Val::ZERO },
+    }
     "java/util/zip/Inflater" {
         "inflate0" => |a| {
             let input = &Obj::slice::<u8>(a.a(0))[a.i(1) as usize..(a.i(1) + a.i(2)) as usize];
-            match crate::zip::inflate(input, a.i(3) != 0) { Some((out, used)) => { *INFLATED.get() = used as i32; byte_array(Some(&out)) } None => Val::ZERO }
+            match crate::zip::inflate(input, a.i(3) != 0) { Some((out, used)) => { (*vm.cur).inflated = used as i32; byte_array(Some(&out)) } None => Val::ZERO }
         },
-        "used0" => |a| Val::int(*INFLATED.get()),
+        "used0" => |a| Val::int((*vm.cur).inflated),
     }
     "java/util/zip/GZIPOutputStream" { "deflate0" => |a| byte_array(Some(&miniz_oxide::deflate::compress_to_vec(Obj::slice::<u8>(a.a(0)), a.i(1) as u8))) }
     "java/security/SecureRandom" { "next0" => |a| Val::long(random()) }
@@ -488,7 +569,8 @@ natives! {
         // Writes a number into the buffer and returns its length.
         "putd" => |a| {
             let s = if a.i(4) != 0 { show32(a.d(2) as f32) } else { show64(a.d(2)) };
-            for (slot, c) in Obj::slice::<u16>(a.a(0))[a.i(1) as usize..].iter_mut().zip(s.bytes()) { *slot = c as u16; }
+            let free = Obj::slice::<u16>(a.a(0)).get_mut(a.i(1) as usize..).unwrap_or_default();
+            for (slot, c) in free.iter_mut().zip(s.bytes()) { *slot = c as u16; }
             Val::int(s.len() as i32)
         },
     }

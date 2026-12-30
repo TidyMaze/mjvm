@@ -102,6 +102,16 @@ impl Asm {
         self.buf[self.pos..self.pos + 4].copy_from_slice(&v.to_le_bytes());
         self.pos += 4;
     }
+    /// Orders all memory accesses before with those after.
+    pub fn fence(&mut self) { self.word(0xD503_3BBF); }
+    /// Orders loads before with all accesses after.
+    pub fn fence_loads(&mut self) { self.word(0xD503_39BF); }
+    /// Stores 64 bits, visible after everything written before.
+    pub fn store_release(&mut self, r: Reg, base: Reg) { self.word(0xC89F_FC00 | (base as u32) << 5 | r as u32); }
+    /// Loads 32 bits, to be replaced by `store_exclusive`. With `acquire`, later accesses stay after.
+    pub fn load_exclusive(&mut self, r: Reg, base: Reg, acquire: bool) { self.word(0x885F_7C00 | (acquire as u32) << 15 | (base as u32) << 5 | r as u32); }
+    /// Sets `failed` to 0 if nobody wrote there since. With `release`, earlier accesses stay before.
+    pub fn store_exclusive(&mut self, failed: Reg, r: Reg, base: Reg, release: bool) { self.word(0x8800_7C00 | (failed as u32) << 16 | (release as u32) << 15 | (base as u32) << 5 | r as u32); }
     pub fn long(&mut self, v: u64) { self.word(v as u32); self.word((v >> 32) as u32); }
     pub fn align(&mut self, n: usize) { while !self.pos.is_multiple_of(n) { self.word(0xD503_201F); } } // nop
 

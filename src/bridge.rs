@@ -49,6 +49,7 @@ pub fn is_polymorphic(class: &[u8], method: &[u8]) -> bool {
 /// Static method that takes the handle, then the arguments described by `desc`.
 /// Null with a pending exception on failure.
 pub unsafe fn method(name: *const c_char, desc: *const c_char) -> *mut Method {
+    let _held = crate::cores::hold();
     static BRIDGES: Global<Option<HashMap<(usize, usize), usize>>> = Global::new(None);
     let known = BRIDGES.get().get_or_insert_with(HashMap::new);
     let key = (name as usize, desc as usize); // both are interned

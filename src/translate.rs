@@ -6,6 +6,7 @@
 
 use crate::class::{findm, intern, load_class, newstr, symbol};
 use crate::op::Op;
+use crate::cores::{hold, publish};
 use crate::vm::*;
 use std::ffi::c_char;
 use std::ptr::null_mut;
@@ -354,8 +355,12 @@ impl Translator {
 /// Opcode of a well-formed instruction (not an argument list).
 pub fn op_of(i: &Ins) -> Op {
     debug_assert!(i.op <= Op::RCLS as u16);
+    let op = unsafe { (&raw const i.op).read_volatile() };
+    // Another thread may just have resolved the instruction: the operands must be read after the opcode.
+    #[cfg(target_arch = "aarch64")]
+    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
     // SAFETY: every instruction is emitted from an `Op`.
-    unsafe { std::mem::transmute(i.op) }
+    unsafe { std::mem::transmute(op) }
 }
 
 // ---- Bytecode
@@ -439,6 +444,8 @@ const ARRAY_KIND: [usize; 8] = [3, 4, 5, 6, 7, 0, 1, 2];
 
 /// Fills in the register code of a method.
 pub unsafe fn translate(m: *mut Method) {
+    let _held = hold();
+    if !(*m).ins.is_null() { return; } // another thread was faster
     let method = &mut *m;
     let code = Bytecode(std::slice::from_raw_parts(method.code, method.clen as usize));
     let len = code.0.len();
@@ -533,7 +540,8 @@ pub unsafe fn translate(m: *mut Method) {
     method.ht = Vec::leak(exceptions.iter().map(|e| index_of[e.handler as usize]).collect::<Vec<_>>()).as_mut_ptr();
     method.nins = ins.len() as u32;
     method.bpc = Vec::leak(t.code.bpc).as_mut_ptr();
-    method.ins = Vec::leak(ins).as_mut_ptr();
+    publish();
+    (&raw mut method.ins).write_volatile(Vec::leak(ins).as_mut_ptr());
 }
 
 impl Translator {

@@ -43,7 +43,7 @@ extern "C" {
 #[no_mangle]
 pub unsafe extern "C" fn jslow(r: *mut Val, pc: *mut Ins) -> i32 {
     let allocates = matches!(op_of(&*pc), Op::NEW | Op::NEWARR | Op::CONCAT | Op::MKLAM | Op::MULTI);
-    if allocates && vm.gcbytes > vm.gclimit { return 1; } // the interpreter will collect
+    if allocates && crate::heap::is_due() { return 1; } // the interpreter will collect
     set_frame_pc(r, pc);
     vm.r = r;
     // The interpreter runs the instruction again, and throws the exception itself.
@@ -231,7 +231,7 @@ struct Compiler {
 fn at(offset: u32, align: u32) -> MemArg { MemArg { offset: offset as u64, align, target: Default::default(), ordering: None } }
 /// Address of a VM global, for absolute accesses.
 #[allow(unused_unsafe)]
-macro_rules! global { ($($f:tt)*) => { unsafe { &raw const $($f)* as u32 } }; }
+macro_rules! global { ($($f:tt)*) => { &raw const $($f)* as u32 }; }
 
 impl Compiler {
     fn code(&mut self) -> InstructionSink<'_> { self.f.instructions() }

@@ -7,7 +7,8 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::class::*;
-use crate::heap::{addroot, alloc, gc, newarr};
+use crate::cores::{self, goes_on, hold, multi, publish};
+use crate::heap::{self, addroot, alloc, newarr};
 use crate::jit;
 use crate::native::{concat, now_ns};
 use crate::op::Op;
@@ -16,6 +17,7 @@ use crate::translate::{lambda_class, new_call_site, op_of, translate, Bootstrap,
 use crate::vm::*;
 use std::ffi::c_int;
 use std::ptr::null_mut;
+use std::sync::atomic::{fence, Ordering::*};
 
 /// Loop iterations a thread may run before others get their turn.
 pub const TIME_SLICE: i32 = 200_000;
@@ -73,7 +75,7 @@ pub unsafe fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
     let allocated = |o: *mut Obj| {
         if !o.is_null() { *a = Val::obj(o); return 0; }
         // Collect and try again, unless that was just done.
-        if vm.gcbytes > 1 << 20 { vm.gcbytes = u64::MAX; return 1; }
+        if heap::allocated() > 1 << 20 { heap::demand(); return 1; }
         fail("java/lang/OutOfMemoryError", Some("Java heap space"))
     };
     let order = |less: bool, equal: bool, unordered: i32| if less { -1 } else if equal { 0 } else { unordered };
@@ -96,6 +98,7 @@ pub unsafe fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
         Op::AST_A => {
             let (v, array) = ((*a).a, (*b).a);
             if !v.is_null() && !is_a((*v).cls, (*(*array).cls).elem) { return fail("java/lang/ArrayStoreException", Some(&dotted_name((*v).cls))); }
+            publish();
             *Obj::data::<*mut Obj>(array).add((*c).i as usize) = v;
         }
         Op::FREM => *a = Val::float((*b).f % (*c).f),
@@ -147,10 +150,15 @@ enum Init {
 }
 unsafe fn initialize(k: *mut Class) -> Init {
     let c = &mut *k;
+    let _held = hold();
     match c.state {
         C_DONE => return Init::Done,
         C_RUNNING if c.initby == vm.cur => return Init::Done,
-        C_RUNNING => { vm.resched = 1; return Init::Wait; }
+        C_RUNNING => {
+            vm.resched = 1;
+            if multi() { std::thread::yield_now(); }
+            return Init::Wait;
+        }
         C_ERROR => { throw("java/lang/NoClassDefFoundError", Some(&format!("Could not initialize class {}", dotted_name(k)))); return Init::Failed; }
         _ => {}
     }
@@ -164,6 +172,13 @@ unsafe fn initialize(k: *mut Class) -> Init {
 }
 
 // ---- Exceptions
+
+/// Runs a native method on its arguments.
+pub unsafe fn call_native(m: *mut Method, args: *mut Val) -> Val {
+    let Some(native) = (*m).func else { unreachable!() };
+    let _held = (*m).locked.then(|| hold());
+    native(args)
+}
 
 /// Finds where the pending exception is handled, removing frames on the way.
 /// Returns the frame and instruction to continue at.
@@ -234,19 +249,32 @@ pub unsafe fn should_yield() -> bool {
     others || (*SLICE_END.get() != 0 && now_ns() >= *SLICE_END.get())
 }
 
+/// Mark of the instructions that access a volatile field, in `c`: its low byte can hold a type letter.
+pub const VOLATILE: u16 = 0x100;
+unsafe fn volatile(f: *mut Field) -> u16 { if (*f).flags & ACC_VOLATILE != 0 { VOLATILE } else { 0 } }
+/// Register code of a method, or null before its first call.
+#[inline(always)]
+unsafe fn code_of(m: *mut Method) -> *mut Ins {
+    let code = (&raw const (*m).ins).read_volatile();
+    if cfg!(target_arch = "aarch64") { fence(Acquire); }
+    code
+}
+
 /// Runs Java threads. Returns 0 when all have ended, -1 at the end of the time slice (`slice_ms`, 0 for none),
 /// -2 on deadlock, or how many milliseconds to wait before anything can run.
 pub unsafe fn run(slice_ms: i32) -> i32 {
     let mut r: *mut Val = null_mut();
     let mut pc: *mut Ins = null_mut();
     let mut m: *mut Method = null_mut();
+    // State of this carrier: `vm`, looked up once.
+    let cx = context();
     if slice_ms != 0 { *SLICE_END.get() = now_ns() + slice_ms as i64 * 1_000_000; }
 
     macro_rules! reg { ($n:expr) => { *r.add($n as usize) }; }
     macro_rules! a { () => { reg!((*pc).a) }; }
     macro_rules! b { () => { reg!((*pc).b) }; }
     macro_rules! c { () => { reg!((*pc).c) }; }
-    macro_rules! save { () => { set_frame_pc(r, pc); vm.r = r; }; }
+    macro_rules! save { () => { set_frame_pc(r, pc); (*cx).r = r; }; }
 
     let mut flow = Flow::Reschedule;
     loop {
@@ -264,22 +292,24 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                 Flow::Enter(t, nr) => {
                     set_frame_pc(r, pc);
                     let callee = &mut *t;
-                    if let Some(native) = callee.func {
-                        vm.r = r;
-                        flow = Flow::NativeDone(native(nr));
+                    if callee.func.is_some() {
+                        (*cx).r = r;
+                        flow = Flow::NativeDone(call_native(t, nr));
                         continue;
                     }
-                    if callee.ins.is_null() {
+                    if code_of(t).is_null() {
                         if callee.code.is_null() {
-                            vm.r = r;
+                            (*cx).r = r;
                             throw("java/lang/AbstractMethodError", Some(&format!("{}.{}", dotted_name(callee.cls), text(callee.name))));
                             flow = Flow::Throw;
                             continue;
                         }
                         translate(t);
                     }
-                    if nr.add(callee.nregs as usize) > vm.limit {
-                        vm.r = r;
+                    let top = nr.add(callee.nregs as usize);
+                    let stop = top > (*cx).limit && top <= (*(*cx).cur).limit; // lowered: a collection waits for us
+                    if top > (*cx).limit && !stop {
+                        (*cx).r = r;
                         throw("java/lang/StackOverflowError", None);
                         flow = Flow::Throw;
                         continue;
@@ -288,26 +318,27 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     r = nr;
                     m = t;
                     pc = callee.ins;
+                    if stop { set_frame_pc(r, pc); (*(*cx).cur).r = r; flow = Flow::Reschedule; continue; }
                     if jit::stays_cold(t) { break; }
                     match jit::on_call(t) { Some(e) => Flow::Compiled(e), None => Flow::Next }
                 }
                 Flow::NativeDone(v) => {
-                    if !vm.exc.is_null() { flow = Flow::Throw; continue; }
+                    if !(*cx).exc.is_null() { flow = Flow::Throw; continue; }
                     if (*pc).a != NOREG { a!() = v; }
                     pc = pc.add(1 + (*pc).c as usize);
-                    if vm.resched != 0 { set_frame_pc(r, pc); (*vm.cur).r = r; Flow::Reschedule } else { Flow::Resume }
+                    if (*cx).resched != 0 { set_frame_pc(r, pc); (*(*cx).cur).r = r; Flow::Reschedule } else { Flow::Resume }
                 }
                 Flow::Resume => match jit::entry_at(m, pc) { Some(e) => Flow::Compiled(e), None => Flow::Next },
                 Flow::Backedge => {
-                    vm.budget -= 1;
-                    if vm.budget <= 0 { set_frame_pc(r, pc); (*vm.cur).r = r; Flow::Reschedule }
+                    (*cx).budget -= 1;
+                    if (*cx).budget <= 0 && !goes_on(&mut *cx) { set_frame_pc(r, pc); (*(*cx).cur).r = r; Flow::Reschedule }
                     else { match jit::on_backedge(m, pc) { Some(e) => Flow::Compiled(e), None => Flow::Next } }
                 }
 
                 Flow::Clinit(t) => {
                     let nr = r.add((*m).nregs as usize + FRAME_HEADER);
                     if (*t).ins.is_null() { translate(t); }
-                    if nr.add((*t).nregs as usize) > vm.limit { throw("java/lang/StackOverflowError", None); flow = Flow::Throw; continue; }
+                    if nr.add((*t).nregs as usize) > (*(*cx).cur).limit { throw("java/lang/StackOverflowError", None); flow = Flow::Throw; continue; }
                     set_frame(nr, t, r);
                     r = nr;
                     m = t;
@@ -317,37 +348,37 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
 
                 Flow::Compiled(e) => match jit::run(e, m, r, pc) {
                     jit::Exit::Interpret => {
-                        r = vm.r;
-                        pc = vm.pc;
+                        r = (*cx).r;
+                        pc = (*cx).pc;
                         m = frame_method(r);
-                        jit::on_exit(pc);
-                        if vm.budget <= 0 { set_frame_pc(r, pc); (*vm.cur).r = r; Flow::Reschedule } else { (*m).hot += 1; Flow::Next }
+                        jit::on_exit(m, pc);
+                        if (*cx).budget <= 0 && !goes_on(&mut *cx) { set_frame_pc(r, pc); (*(*cx).cur).r = r; Flow::Reschedule } else { Flow::Next }
                     }
                     jit::Exit::Enter => {
-                        let nr = vm.r;
+                        let nr = (*cx).r;
                         r = frame_prev(nr);
                         m = frame_method(r);
                         pc = frame_pc(r);
                         Flow::Enter(frame_method(nr), nr)
                     }
                     jit::Exit::Returned => {
-                        r = vm.r;
+                        r = (*cx).r;
                         m = frame_method(r);
                         pc = frame_pc(r);
-                        if (*pc).a != NOREG { a!() = vm.ret; }
+                        if (*pc).a != NOREG { a!() = (*cx).ret; }
                         pc = pc.add(1 + (*pc).c as usize);
                         Flow::Resume
                     }
                     jit::Exit::Native => {
-                        r = vm.r;
+                        r = (*cx).r;
                         m = frame_method(r);
                         pc = frame_pc(r);
-                        Flow::NativeDone(vm.ret)
+                        Flow::NativeDone((*cx).ret)
                     }
                     jit::Exit::Refused => Flow::Next,
                 },
 
-                Flow::Trap if vm.exc.is_null() => { (*vm.cur).r = r; Flow::Reschedule }
+                Flow::Trap if (*cx).exc.is_null() => { (*(*cx).cur).r = r; Flow::Reschedule }
                 Flow::Trap | Flow::Throw => {
                     (r, pc) = unwind(r);
                     m = frame_method(r);
@@ -355,22 +386,32 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                 }
 
                 Flow::Reschedule => {
-                    vm.resched = 0;
-                    let t = match thread::schedule() {
-                        thread::Next::Run(t) => &mut *t,
-                        thread::Next::Finished => return 0,
-                        thread::Next::Deadlock => { crate::native::flush(); return -2; }
-                        thread::Next::Idle(ms) => { crate::native::flush(); return ms; }
+                    (*cx).resched = 0;
+                    cores::prepare();
+                    let _held = hold();
+                    cores::pause();
+                    // From here on, another carrier can take this thread, or free it if it has ended.
+                    if !(*cx).cur.is_null() { (*(*cx).cur).running = false; }
+                    let t = loop {
+                        match thread::schedule() {
+                            thread::Next::Run(t) => break &mut *t,
+                            thread::Next::Finished => return 0,
+                            nothing => if let Some(result) = cores::wait_for_work(nothing) { crate::native::flush(); return result; }
+                        }
                     };
-                    vm.cur = t;
-                    vm.limit = t.limit;
-                    vm.budget = TIME_SLICE;
+                    t.running = true;
+                    cores::help_if_needed();
+                    (*cx).cur = t;
+                    (*cx).me = t.id << 20;
+                    (*cx).limit = t.limit;
+                    (*cx).budget = cores::slice();
+                    (*cx).checks = 0;
                     r = t.r;
                     m = frame_method(r);
                     pc = frame_pc(r);
                     if !t.exc.is_null() {
                         // Interrupted while waiting: the frame points after the call.
-                        vm.exc = std::mem::replace(&mut t.exc, null_mut());
+                        (*cx).exc = std::mem::replace(&mut t.exc, null_mut());
                         set_frame_pc(r, pc.sub(1));
                         Flow::Throw
                     } else if slice_ms != 0 && now_ns() > *SLICE_END.get() {
@@ -383,20 +424,21 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
         }
 
         flow = loop {
+            let op = op_of(&*pc);
             macro_rules! next { () => {{ pc = pc.add(1); continue; }}; }
             macro_rules! throw { ($class:literal, $msg:expr) => {{ save!(); throw(concat!("java/lang/", $class), $msg); break Flow::Throw; }}; }
             macro_rules! check { ($o:expr) => { if $o.is_null() { throw!("NullPointerException", None) } }; }
             macro_rules! slow { () => {{ save!(); if slowop(r, pc) != 0 { break Flow::Trap; } }}; }
             // The only places where a collection may start: every live reference is in a frame.
-            macro_rules! gc_point { () => { if vm.gcbytes > vm.gclimit { set_frame_pc(r, pc); (*vm.cur).r = r; gc(); } }; }
+            macro_rules! gc_point { () => { if heap::is_due() { set_frame_pc(r, pc); (*(*cx).cur).r = r; cores::collect(); } }; }
             macro_rules! jump { ($cond:expr) => {{
                 if $cond {
                     let d = (*pc).target();
                     pc = pc.offset(d as isize);
                     // 0: `while (true);` jumps to itself
                     if d <= 0 {
-                        if vm.budget <= 1 || !jit::stays_cold(m) { break Flow::Backedge; }
-                        vm.budget -= 1;
+                        if (*cx).budget <= 1 || !jit::stays_cold(m) { break Flow::Backedge; }
+                        (*cx).budget -= 1;
                     }
                     continue;
                 }
@@ -416,16 +458,22 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
             }}; }
             macro_rules! load_element { ($t:ty, $new:ident, $as:ty) => {{ let p = element!($t); a!() = Val::$new(*p as $as); next!() }}; }
             macro_rules! store_element { ($t:ty, $v:ident) => {{ let p = element!($t); *p = a!().$v as $t; next!() }}; }
-            macro_rules! get { ($t:ty, $new:ident, $as:ty) => {{ let o = b!().a; check!(o); a!() = Val::$new(*Obj::field::<$t>(o, (*pc).u as u32) as $as); next!() }}; }
-            macro_rules! put { ($t:ty, $v:ident) => {{ let o = b!().a; check!(o); *Obj::field::<$t>(o, (*pc).u as u32) = a!().$v as $t; next!() }}; }
+            // Around accesses to volatile fields.
+            macro_rules! fence_load { () => { if (*pc).c & VOLATILE != 0 { fence(Acquire); } }; }
+            macro_rules! before_store { () => { if (*pc).c & VOLATILE != 0 { fence(Release); } }; }
+            macro_rules! after_store { () => { if (*pc).c & VOLATILE != 0 && multi() { fence(SeqCst); } }; }
+            macro_rules! get { ($t:ty, $new:ident, $as:ty) => {{ let o = b!().a; check!(o); a!() = Val::$new(Obj::field::<$t>(o, (*pc).u as u32).read_volatile() as $as); fence_load!(); next!() }}; }
+            macro_rules! put { ($t:ty, $v:ident) => {{ let o = b!().a; check!(o); before_store!(); Obj::field::<$t>(o, (*pc).u as u32).write_volatile(a!().$v as $t); after_store!(); next!() }}; }
             // Class named by the constant pool entry of an unresolved instruction.
             macro_rules! class { ($i:expr) => {{ let k = cpclass((*m).cls, $i as c_int); if k.is_null() { break Flow::Throw; } k }}; }
-            macro_rules! init { ($k:expr) => { match initialize($k) { Init::Done => {} Init::Run(t) => break Flow::Clinit(t), Init::Wait => { (*vm.cur).r = r; break Flow::Reschedule; } Init::Failed => break Flow::Throw } }; }
+            macro_rules! init { ($k:expr) => { match initialize($k) { Init::Done => {} Init::Run(t) => break Flow::Clinit(t), Init::Wait => { (*(*cx).cur).r = r; break Flow::Reschedule; } Init::Failed => break Flow::Throw } }; }
             // Rewrites the current instruction, then runs it.
-            macro_rules! resolve { ($op:expr, $payload:expr) => {{ (*pc).u = $payload; (*pc).op = $op as u16; (*m).exits += 1; continue; }}; }
+            macro_rules! resolve { ($op:expr, $payload:expr) => {{ let payload = $payload; Ins::resolve(pc, $op as u16, payload); (*m).exits += 1; continue; }}; }
+            // Locks before that. Another thread may have been faster: runs the instruction as it is now.
+            macro_rules! resolving { ($held:ident) => { save!(); let $held = hold(); if (*pc).op != op as u16 { continue; } }; }
             macro_rules! receiver { () => {{ let o = reg!(*(pc.add(1) as *const u16)).a; check!(o); o }}; }
 
-            match op_of(&*pc) {
+            match op {
                 Op::NOP => next!(),
                 Op::MOV => { a!() = b!(); next!() }
                 Op::LDC => { a!() = Val { u: (*pc).u }; next!() }
@@ -510,15 +558,16 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                 Op::AST_A => {
                     let p = element!(*mut Obj);
                     let (v, elem) = (a!().a, (*(*b!().a).cls).elem);
-                    if v.is_null() || (*v).cls == elem || elem == vm.object { *p = v; } else { slow!(); }
+                    if v.is_null() || (*v).cls == elem || elem == (*cx).object { publish(); *p = v; } else { slow!(); }
                     next!()
                 }
                 Op::GETF_B => get!(i8, int, i32), Op::GETF_C => get!(u16, int, i32), Op::GETF_S => get!(i16, int, i32), Op::GETF_I => get!(i32, int, i32),
                 Op::GETF_J => get!(i64, long, i64), Op::GETF_F => get!(f32, float, f32), Op::GETF_D => get!(f64, double, f64), Op::GETF_A => get!(*mut Obj, obj, *mut Obj),
                 Op::PUTF_B => put!(i8, i), Op::PUTF_C => put!(u16, i), Op::PUTF_S => put!(i16, i), Op::PUTF_I => put!(i32, i),
-                Op::PUTF_J => put!(i64, j), Op::PUTF_F => put!(f32, f), Op::PUTF_D => put!(f64, d), Op::PUTF_A => put!(*mut Obj, a),
-                Op::GETS => { a!() = *(*pc).ptr::<Val>(); next!() }
-                Op::PUTS => { *(*pc).ptr::<Val>() = a!(); next!() }
+                Op::PUTF_J => put!(i64, j), Op::PUTF_F => put!(f32, f), Op::PUTF_D => put!(f64, d),
+                Op::PUTF_A => { publish(); put!(*mut Obj, a) }
+                Op::GETS => { a!() = (*pc).ptr::<Val>().read_volatile(); fence_load!(); next!() }
+                Op::PUTS => { publish(); (*pc).ptr::<Val>().write_volatile(a!()); after_store!(); next!() }
 
                 Op::NEW => {
                     gc_point!();
@@ -553,8 +602,9 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     pc = pc.add(1 + (*pc).c as usize);
                     if !(*m).jmap.is_null() { break Flow::Resume; }
                 }
-                Op::THROW => { let o = a!().a; check!(o); set_frame_pc(r, pc); vm.exc = o; break Flow::Throw; }
+                Op::THROW => { let o = a!().a; check!(o); set_frame_pc(r, pc); (*cx).exc = o; break Flow::Throw; }
                 Op::CLDONE => {
+                    let _held = hold();
                     (*(*m).cls).state = C_DONE;
                     (*(*m).cls).initby = null_mut();
                     r = frame_prev(r);
@@ -565,7 +615,7 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
 
                 // ---- First execution: resolve names, then turn into the fast form
                 Op::RGETS | Op::RPUTS => {
-                    save!();
+                    resolving!(_held);
                     let pool = Pool((*(*m).cls).cp);
                     let i = (*pc).imm() as usize;
                     let (name, desc) = pool.member(i);
@@ -573,23 +623,24 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     if f.is_null() { throw!("NoSuchFieldError", Some(&text(name))) }
                     init!((*f).cls);
                     let read = (*pc).op == Op::RGETS as u16;
-                    if (*(*f).cls).state == C_DONE { resolve!(if read { Op::GETS } else { Op::PUTS }, &raw mut (*f).sv as u64) }
+                    if (*(*f).cls).state == C_DONE { (*pc).c |= volatile(f); resolve!(if read { Op::GETS } else { Op::PUTS }, &raw mut (*f).sv as u64) }
                     // Still inside the static initializer: other threads must keep waiting for it.
                     if read { a!() = (*f).sv; } else { (*f).sv = a!(); }
                     next!()
                 }
                 Op::RGETF | Op::RPUTF => {
-                    save!();
+                    resolving!(_held);
                     let pool = Pool((*(*m).cls).cp);
                     let i = (*pc).imm() as usize;
                     let (name, desc) = pool.member(i);
                     let f = findf(class!(pool.at(i).x), name, desc);
                     if f.is_null() { throw!("NoSuchFieldError", Some(&text(name))) }
                     let family = if (*pc).op == Op::RGETF as u16 { Op::GETF_B } else { Op::PUTF_B };
+                    (*pc).c |= volatile(f);
                     resolve!(family.plus(type_index(bytes((*f).desc)[0])), (*f).off as u64)
                 }
                 Op::RNEW => {
-                    save!();
+                    resolving!(_held);
                     let k = if (*pc).b != 0 { (*pc).ptr() } else { class!((*pc).imm()) };
                     if (*k).flags & (ACC_ABSTRACT | ACC_INTERFACE) != 0 { throw!("InstantiationError", Some(&text((*k).name))) }
                     init!(k);
@@ -598,18 +649,18 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     a!() = Val::obj(alloc(k, (*k).isize));
                     next!()
                 }
-                Op::RNEWARR => { save!(); let k = class!((*pc).imm()); resolve!(Op::NEWARR, arrayof(k) as u64) }
-                Op::RMULTI => { save!(); let k = class!((*pc).imm()); resolve!(Op::MULTI, k as u64) }
-                Op::RCAST => { if a!().a.is_null() { next!() } save!(); let k = class!((*pc).imm()); resolve!(Op::CAST, k as u64) }
-                Op::RINST => { save!(); let k = class!((*pc).imm()); resolve!(Op::INST, k as u64) }
-                Op::RCLS => { save!(); let k = class!((*pc).imm()); resolve!(Op::LDC, mirror(k) as u64) }
+                Op::RNEWARR => { resolving!(_held); let k = class!((*pc).imm()); resolve!(Op::NEWARR, arrayof(k) as u64) }
+                Op::RMULTI => { resolving!(_held); let k = class!((*pc).imm()); resolve!(Op::MULTI, k as u64) }
+                Op::RCAST => { if a!().a.is_null() { next!() } resolving!(_held); let k = class!((*pc).imm()); resolve!(Op::CAST, k as u64) }
+                Op::RINST => { resolving!(_held); let k = class!((*pc).imm()); resolve!(Op::INST, k as u64) }
+                Op::RCLS => { resolving!(_held); let k = class!((*pc).imm()); resolve!(Op::LDC, mirror(k) as u64) }
                 Op::RINV => {
-                    save!();
+                    resolving!(_held);
                     let pool = Pool((*(*m).cls).cp);
                     let (i, opcode) = ((*pc).imm() as usize, (*pc).target());
                     let (name, desc) = pool.member(i);
                     let k = class!(pool.at(i).x);
-                    let t = findm(if (*k).elem.is_null() { k } else { vm.object }, name, desc);
+                    let t = findm(if (*k).elem.is_null() { k } else { (*cx).object }, name, desc);
                     if t.is_null() { throw!("NoSuchMethodError", Some(&format!("{}.{}{}", dotted_name(k), text(name), text(desc)))) }
                     let fixed = (*t).flags & (ACC_PRIVATE | ACC_FINAL) != 0 || (*(*t).cls).flags & ACC_FINAL != 0;
                     match opcode {
@@ -621,14 +672,14 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     }
                 }
                 Op::INVSC => {
-                    save!();
+                    resolving!(_held);
                     let t: *mut Method = (*pc).ptr();
                     init!((*t).cls);
-                    if (*(*t).cls).state == C_DONE { (*pc).op = Op::INVS as u16; (*m).exits += 1; }
+                    if (*(*t).cls).state == C_DONE { Ins::resolve(pc, Op::INVS as u16, t as u64); (*m).exits += 1; }
                     break Flow::Call(t);
                 }
                 Op::RINDY => {
-                    save!();
+                    resolving!(_held);
                     let host = (*m).cls;
                     let pool = Pool((*host).cp);
                     let i = (*pc).imm() as usize;
@@ -650,10 +701,12 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
 
 /// Loads the core classes and prepares the main thread. The error is ready to be shown.
 pub unsafe fn boot(main: &str, args: &[String]) -> Result<(), String> {
+    now_ns(); // starts the clock
     jit::init();
     let offset = |k: *mut Class, name: &str| (*find_field(k, name)).off;
     vm.object = load_class(b"java/lang/Object");
     vm.string = load_class(b"java/lang/String");
+    vm.chars = load_class(b"[C");
     vm.oval = offset(vm.string, "value");
     vm.class_c = load_class(b"java/lang/Class");
     vm.ocptr = offset(vm.class_c, "ptr");

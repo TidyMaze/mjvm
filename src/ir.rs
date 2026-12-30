@@ -106,6 +106,15 @@ impl Ir {
         else if op.is_switch() { unsafe { for t in table_targets(x) { f(i.wrapping_add_signed(*t as isize)); } } }
     }
 
+    /// Object that a MONIN, MONOUT, SYNCIN or SYNCOUT is about: a register, or else a class.
+    #[cfg(not(target_family = "wasm"))]
+    pub unsafe fn monitor(&self, i: usize) -> Result<usize, *mut Obj> {
+        let m = &*self.bodies[0].method;
+        if matches!(self.op(i), Op::MONIN | Op::MONOUT) { Ok(self.ins[i].a as usize) }
+        else if m.flags & ACC_STATIC == 0 { Ok(0) }
+        else { Err(crate::class::mirror(m.cls)) }
+    }
+
     // ---- Construction
     unsafe fn add_body(&mut self, m: *mut Method, base: usize, caller: usize, call: *mut Ins) -> usize {
         let regs = self.fp.len();

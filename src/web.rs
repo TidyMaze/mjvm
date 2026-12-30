@@ -42,4 +42,4 @@ pub unsafe extern "C" fn vm_jit(on: i32) { vm.jit = on; }
 pub unsafe extern "C" fn vm_trace(level: i32) { vm.trace = level; }
 /// Number of collections so far.
 #[no_mangle]
-pub unsafe extern "C" fn vm_gcs() -> i32 { vm.gcs }
+pub unsafe extern "C" fn vm_gcs() -> i32 { heap::collections() as i32 }

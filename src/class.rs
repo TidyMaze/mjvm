@@ -1,5 +1,6 @@
 //! Class loading and linking, symbols and strings.
 
+use crate::cores::{hold, multi, publish};
 use crate::heap::{alloc, newarr};
 use crate::native;
 use crate::vm::*;
@@ -30,6 +31,7 @@ fn zeroed<T>() -> T { unsafe { std::mem::zeroed() } } // only used for C structs
 // ---- Symbols: one pointer per distinct name, so names compare by address.
 
 pub fn symbol(s: &[u8]) -> *const c_char {
+    let _held = unsafe { hold() };
     let t = tables();
     if let Some(&p) = t.symbols.get(s) { return p; }
     let mut v = s.to_vec();
@@ -70,6 +72,8 @@ unsafe fn set_super(k: *mut Class, s: *mut Class) {
 
 pub unsafe fn arrayof(e: *mut Class) -> *mut Class {
     if !(*e).arr.is_null() { return (*e).arr; }
+    let _held = hold();
+    if !(*e).arr.is_null() { return (*e).arr; }
     let name = bytes((*e).name);
     let full = if !(*e).elem.is_null() || (*e).etype != 0 { [b"[", name].concat() } else { [b"[L", name, b";"].concat() };
     let k = Box::leak(Box::new(Class { name: symbol(&full), elem: e, kind: 2, eshift: size_of::<usize>().trailing_zeros() as u8, state: C_DONE, ..zeroed() }));
@@ -78,6 +82,7 @@ pub unsafe fn arrayof(e: *mut Class) -> *mut Class {
     k.vt = (*object).vt;
     k.nvt = (*object).nvt;
     register(k);
+    publish();
     (*e).arr = k;
     k
 }
@@ -99,6 +104,7 @@ pub unsafe fn primitive(t: u8) -> *mut Class { (*primitive_array(t)).elem }
 
 /// Class from the bytes of a class file, generated or read by the program.
 pub unsafe fn define(b: &[u8]) -> *mut Class {
+    let _held = hold();
     let b = Box::leak(b.to_vec().into_boxed_slice());
     match parse(b) {
         Ok(k) => { tables().defined.insert((*k).name, b); k }
@@ -117,6 +123,7 @@ pub unsafe fn class_bytes(k: *mut Class) -> Option<&'static [u8]> {
 /// Loads a class by internal name: `a/B`, `[I` or `[La/B;`.
 /// Returns null with a pending exception when it cannot be found.
 pub unsafe fn load_class(name: &[u8]) -> *mut Class {
+    let _held = hold();
     let s = symbol(name);
     if let Some(&k) = tables().classes.get(&s) { return k; }
     if name[0] == b'[' {
@@ -144,6 +151,7 @@ pub unsafe fn load_class(name: &[u8]) -> *mut Class {
 /// Class named by a constant pool entry, resolved on first use.
 pub unsafe fn cpclass(k: *mut Class, i: c_int) -> *mut Class {
     let c = (*k).cp.add(i as usize);
+    let _held = hold();
     if (*c).tag == 7 {
         let r = load_class(bytes((*(*k).cp.add((*c).x as usize)).v.s));
         if r.is_null() { return r; }
@@ -225,12 +233,23 @@ unsafe fn lookup(k: *mut Class, im: *mut Method) -> *mut Method {
 }
 
 /// Same, through the inline cache of a call site. The last entry is recycled when the cache is full.
-pub unsafe fn icfind(ic: *mut ICall, k: *mut Class) -> *mut Method {
-    let ic = &mut *ic;
+pub unsafe fn icfind(site: *mut ICall, k: *mut Class) -> *mut Method {
+    // For sites that see many classes: a small table per carrier, before the big one.
+    let im = (*site).im;
+    let recent = &mut (*context()).recent[(k as usize >> 4 ^ im as usize >> 5) % RECENT];
+    if multi() && (*site).n >= 4 && recent.k == k && recent.im == im { return recent.m; }
+    let _held = hold();
+    let ic = &mut *site;
     if let Some(e) = ic.e.iter().find(|e| e.k == k) { return e.m; }
-    let m = lookup(k, ic.im);
-    if !m.is_null() {
-        ic.e[ic.n.min(3) as usize] = ICallEntry { k, m };
+    let m = lookup(k, im);
+    if m.is_null() { return m; }
+    *recent = Recent { k, im, m };
+    // Others may be reading entries in use: only a program with one thread replaces the last one.
+    if ic.n < 4 || !multi() {
+        let e = &mut ic.e[ic.n.min(3) as usize];
+        e.m = m;
+        publish();
+        (&raw mut e.k).write_volatile(k);
         if ic.n < 100 { ic.n += 1; }
     }
     m
@@ -437,6 +456,7 @@ unsafe fn parse(b: &'static [u8]) -> Parsed<*mut Class> {
         r.attributes(cp, |name, a| if name == b"Code" { read_code(&mut m, cp, a) } else { Ok(()) })?;
         if m.flags & ACC_NATIVE != 0 {
             m.func = native::find(bytes((*k).name), bytes(m.name));
+            m.locked = native::needs_lock(bytes((*k).name), bytes(m.name));
             if m.func.is_none() { eprintln!("mjvm: missing native {}.{}{}", text((*k).name), text(m.name), text(m.desc)); }
         }
         m.isclinit = (bytes(m.name) == b"<clinit>") as u8;
@@ -461,8 +481,11 @@ unsafe fn parse(b: &'static [u8]) -> Parsed<*mut Class> {
 /// The java.lang.Class object of a class.
 pub unsafe fn mirror(k: *mut Class) -> *mut Obj {
     if (*k).mirror.is_null() {
+        let _held = hold();
+        if !(*k).mirror.is_null() { return (*k).mirror; }
         let o = alloc(vm.class_c, (*vm.class_c).isize);
         *Obj::field::<i64>(o, vm.ocptr) = k as i64;
+        publish();
         (*k).mirror = o;
     }
     (*k).mirror
@@ -475,7 +498,7 @@ pub unsafe fn chars<'a>(s: *mut Obj) -> &'a [u16] { Obj::slice(*Obj::field::<*mu
 
 /// New string from UTF-16, or null when the heap is full.
 pub unsafe fn string16(c: &[u16]) -> *mut Obj {
-    let a = newarr(load_class(b"[C"), c.len() as i32);
+    let a = newarr(vm.chars, c.len() as i32);
     if a.is_null() { return a; }
     Obj::slice::<u16>(a).copy_from_slice(c);
     let s = alloc(vm.string, (*vm.string).isize);
@@ -500,13 +523,14 @@ pub unsafe fn newstr(s: *const c_char) -> *mut Obj {
 }
 
 /// The unique instance of a string with the same content.
-pub unsafe fn intern(s: *mut Obj) -> *mut Obj { *tables().strings.entry(chars(s).to_vec()).or_insert(s) }
+pub unsafe fn intern(s: *mut Obj) -> *mut Obj { let _held = hold(); *tables().strings.entry(chars(s).to_vec()).or_insert(s) }
 
 /// Rust copy of a Java string; "null" for null.
 pub unsafe fn to_rust(s: *mut Obj) -> String { if s.is_null() { "null".into() } else { String::from_utf16_lossy(chars(s)) } }
 
 /// Creates an exception without running its constructor, and makes it pending.
 pub unsafe fn throw(class: &str, msg: Option<&str>) {
+    let _held = hold();
     let k = load_class(class.as_bytes());
     if k.is_null() { return; }
     let o = alloc(k, (*k).isize);

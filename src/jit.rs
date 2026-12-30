@@ -7,6 +7,7 @@ use crate::jit_x64 as backend;
 use crate::jit_arm64 as backend;
 #[cfg(target_family = "wasm")]
 use crate::jit_wasm as backend;
+use crate::cores::hold;
 use crate::op::Op;
 use crate::vm::*;
 
@@ -47,7 +48,10 @@ mod backend {
 
 pub unsafe fn init() { if !backend::init() { vm.jit = 0; } }
 
-unsafe fn compile(m: *mut Method) -> bool {
+/// Compiles a method, unless another thread did since `known`, its table of entries, was read.
+unsafe fn compile(m: *mut Method, known: *mut u32) -> bool {
+    let _held = hold();
+    if (*m).jmap != known { return !(*m).jmap.is_null(); }
     (*m).exits = 0;
     if !(*m).jmap.is_null() {
         // Compiled before: next time, wait twice as long.
@@ -77,18 +81,19 @@ pub unsafe fn stays_cold(m: *mut Method) -> bool {
 /// Counts a call. Returns the compiled code of the method, if any.
 pub unsafe fn on_call(m: *mut Method) -> Option<Entry> {
     let m = &mut *m;
-    if !m.jmap.is_null() || (worth_compiling(m) && compile(m)) { Some(Entry(m.jcode, 0)) } else { None }
+    if !m.jmap.is_null() || (worth_compiling(m) && compile(m, std::ptr::null_mut())) { Some(Entry(m.jcode, 0)) } else { None }
 }
 /// Compiled code that can take over at `pc`: loop headers and return points.
 pub unsafe fn entry_at(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
-    if (*m).jmap.is_null() { return None; }
-    let off = *(*m).jmap.add(pc.offset_from((*m).ins) as usize);
+    let jmap = (&raw const (*m).jmap).read_volatile();
+    if jmap.is_null() { return None; }
+    let off = *jmap.add(pc.offset_from((*m).ins) as usize);
     (off != 0).then(|| { let (code, start) = backend::entry(m, off); Entry(code, start) })
 }
 /// Counts a loop iteration, and enters compiled code if there is some.
 pub unsafe fn on_backedge(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
     if (*m).jmap.is_null() {
-        if worth_compiling(&mut *m) { compile(m); }
+        if worth_compiling(&mut *m) { compile(m, std::ptr::null_mut()); }
         return None;
     }
     let e = entry_at(m, pc);
@@ -96,19 +101,25 @@ pub unsafe fn on_backedge(m: *mut Method, pc: *mut Ins) -> Option<Entry> {
     e
 }
 /// Bookkeeping after `Exit::Interpret`: an exit from an inlined body counts for the method it was inlined in.
-pub unsafe fn on_exit(pc: *mut Ins) {
-    if vm.outer.is_null() { return; }
-    if (*pc).op >= Op::RGETF as u16 { (*vm.outer).exits += 1; }
-    (*vm.outer).hot += 1;
-    vm.outer = std::ptr::null_mut();
+pub unsafe fn on_exit(m: *mut Method, pc: *mut Ins) {
+    (*m).hot = (*m).hot.wrapping_add(1);
+    let mut left = m;
+    if !vm.outer.is_null() {
+        left = std::mem::replace(&mut vm.outer, std::ptr::null_mut());
+        if (*pc).op >= Op::RGETF as u16 { (*left).exits += 1; }
+        (*left).hot = (*left).hot.wrapping_add(1);
+    }
+    // Compiled callers would not notice that it is time to compile again.
+    if is_outdated(&*left) { compile(left, (*left).jmap); }
 }
+/// Instructions that were unresolved at compile time are permanent exits: compile again once they
+/// are resolved, waiting twice as long each time.
+fn is_outdated(m: &Method) -> bool { m.exits > 0 && m.hot > HOT + (60 << m.gen) && m.nojit == 0 && !m.jmap.is_null() }
 
 pub unsafe fn run(mut e: Entry, m: *mut Method, r: *mut Val, pc: *mut Ins) -> Exit {
     let f = &mut *m;
-    // Instructions that were unresolved at compile time are permanent exits: compile again once they
-    // are resolved, waiting twice as long each time.
-    if f.exits > 0 && f.hot > HOT + (60 << f.gen) && f.nojit == 0 {
-        if !compile(m) { return Exit::Refused; }
+    if is_outdated(f) {
+        if !compile(m, f.jmap) { return Exit::Refused; }
         match if pc == f.ins { Some(Entry(f.jcode, 0)) } else { entry_at(m, pc) } { Some(n) => e = n, None => return Exit::Refused }
     }
     match backend::enter(e.0, e.1, r) {

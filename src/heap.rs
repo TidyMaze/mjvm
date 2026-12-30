@@ -3,12 +3,34 @@
 
 use crate::class;
 use crate::vm::*;
+use crate::cores::{carriers, multi};
 use std::ptr::{null_mut, write_bytes};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Mutex, MutexGuard};
 
 const BLOCK: usize = 65536;
 const MAX_SMALL: usize = 32768;
 /// Least amount allocated between two collections.
 const MIN_GC: u64 = 24 << 20;
+/// Bytes given to threads since the last collection, and how many before the next one.
+static ALLOCATED: AtomicU64 = AtomicU64::new(0);
+static LIMIT: AtomicU64 = AtomicU64::new(MIN_GC);
+static COLLECTIONS: AtomicU32 = AtomicU32::new(0);
+pub fn is_due() -> bool { ALLOCATED.load(Relaxed) > LIMIT.load(Relaxed) }
+/// Counts bytes given to a thread. Carriers add up a few before they touch the shared counter.
+unsafe fn count(bytes: u64) {
+    let v = &mut *context();
+    v.allocated += bytes;
+    if v.allocated >= BLOCK as u64 { ALLOCATED.fetch_add(std::mem::take(&mut v.allocated), Relaxed); }
+}
+/// Collect as soon as possible.
+pub fn demand() { ALLOCATED.store(u64::MAX / 2, Relaxed); }
+pub fn allocated() -> u64 { ALLOCATED.load(Relaxed) }
+pub fn collections() -> u32 { COLLECTIONS.load(Relaxed) }
+
+/// Protects the list of blocks. Taken after the VM lock, never before.
+static BLOCKS: Mutex<()> = Mutex::new(());
+fn blocks_lock() -> Option<MutexGuard<'static, ()>> { multi().then(|| BLOCKS.lock().unwrap_or_else(|e| e.into_inner())) }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Free, Small, Large, Tail }
@@ -69,7 +91,6 @@ pub fn init(max: u64) {
             if s > h.sizes[h.sizes.len() - 1] * 9 / 8 && s as usize <= MAX_SMALL { h.sizes.push(s); }
         }
         h.class_of = (0..=MAX_SMALL / 16).map(|i| h.sizes.partition_point(|&s| (s as usize) < i * 16) as u8).collect();
-        vm.gclimit = MIN_GC;
     }
 }
 
@@ -111,7 +132,7 @@ impl Heap {
 
     /// Makes `vm.run[c]` point at the next stretch of free cells.
     unsafe fn next_run(&mut self, c: usize) -> bool {
-        let r = &mut vm.run[c];
+        let r = &mut (*context()).run[c];
         let size = self.sizes[c] as usize;
         let cells = BLOCK / size * size;
         loop {
@@ -124,9 +145,10 @@ impl Heap {
                 write_bytes(p, 0, len);
                 r.cur = p;
                 r.end = q;
-                vm.gcbytes += len as u64;
+                count(len as u64);
                 return true;
             }
+            let _blocks = blocks_lock();
             let i = self.unswept(c, self.sweep[c]);
             self.sweep[c] = i;
             if i < self.high {
@@ -141,7 +163,7 @@ impl Heap {
             r.cur = self.block_ptr(b);
             r.end = r.cur.add(cells);
             r.bend = r.end;
-            vm.gcbytes += BLOCK as u64;
+            count(BLOCK as u64);
             return true;
         }
     }
@@ -183,20 +205,21 @@ impl Heap {
     unsafe fn finish_sweep(&mut self) {
         for c in 0..self.sizes.len() {
             let size = self.sizes[c] as usize;
-            let (mut p, mut end) = (vm.run[c].end, vm.run[c].bend);
-            let mut i = self.sweep[c];
-            loop {
-                while p < end {
-                    if !is_live(p as *mut Obj) { (*(p as *mut Obj)).cls = null_mut(); }
-                    p = p.add(size);
-                }
-                i = self.unswept(c, i);
-                if i >= self.high { break; }
-                p = self.block_ptr(i);
-                end = p.add(BLOCK / size * size);
-                i += 1;
+            let clear = |mut p: *mut u8, end: *mut u8| while p < end {
+                if !is_live(p as *mut Obj) { (*(p as *mut Obj)).cls = null_mut(); }
+                p = p.add(size);
+            };
+            // What carriers had not reached in the blocks they were sweeping, then the other blocks.
+            for v in carriers() {
+                let r = &mut (*v).run[c];
+                clear(r.end, r.bend);
+                *r = Run { cur: null_mut(), end: null_mut(), bend: null_mut() };
             }
-            vm.run[c] = Run { cur: null_mut(), end: null_mut(), bend: null_mut() };
+            let mut i = self.unswept(c, self.sweep[c]);
+            while i < self.high {
+                clear(self.block_ptr(i), self.block_ptr(i).add(BLOCK / size * size));
+                i = self.unswept(c, i + 1);
+            }
             self.sweep[c] = 0;
         }
     }
@@ -204,24 +227,27 @@ impl Heap {
     unsafe fn collect(&mut self) {
         self.finish_sweep();
         for b in &mut self.blocks[..self.high] { b.live = 0; }
-        vm.epoch ^= 1;
-        vm.gcs += 1;
+        let epoch = vm.epoch ^ 1;
+        for v in carriers() {
+            (*v).epoch = epoch;
+            (*v).allocated = 0;
+        }
+        COLLECTIONS.fetch_add(1, Relaxed);
         self.live_bytes = 0;
 
         for i in 0..self.roots.len() { self.mark(self.roots[i]); }
         class::for_each_root(|o| self.mark(o));
-        self.mark(vm.exc);
-        let mut t = vm.threads;
-        while !t.is_null() {
+        for v in carriers() { self.mark((*v).exc); }
+        for t in crate::thread::threads() {
             for o in [(*t).obj, (*t).exc, (*t).wobj] { self.mark(o); }
             if (*t).state != T_DEAD {
                 let m = frame_method((*t).r);
-                let end = (*t).r.add((*m).nregs.max((*m).nslots) as usize);
+                // A little more than the frame: it may be calling a native, whose arguments are above.
+                let end = (*t).r.add((*m).nregs.max((*m).nslots) as usize + FRAME_HEADER + 8);
                 let mut p = (*t).stack;
                 while p < end { self.mark_slot(*p); p = p.add(1); }
                 self.drain();
             }
-            t = (*t).next;
         }
         self.drain();
 
@@ -241,10 +267,10 @@ impl Heap {
             i += 1;
         }
         self.rover = 0;
-        vm.gcbytes = 0;
+        ALLOCATED.store(0, Relaxed);
         // Tracing costs as much as what is alive: collect less often when there is a lot.
-        vm.gclimit = (self.live_bytes * 3).max(MIN_GC);
-        if vm.trace != 0 { eprintln!("[gc {}] live {} KB", vm.gcs, self.live_bytes >> 10); }
+        LIMIT.store((self.live_bytes * 3).max(MIN_GC), Relaxed);
+        if vm.trace != 0 { eprintln!("[gc {}] live {} KB", collections(), self.live_bytes >> 10); }
     }
 }
 
@@ -255,17 +281,18 @@ pub unsafe fn alloc(k: *mut Class, size: u32) -> *mut Obj {
     let o;
     if size as usize <= MAX_SMALL {
         let c = *h.class_of.get_unchecked(size.div_ceil(16) as usize) as usize;
-        let r = &mut vm.run[c];
+        let r = &mut (*context()).run[c];
         if r.cur >= r.end && !h.next_run(c) { return null_mut(); }
         o = r.cur as *mut Obj;
         r.cur = r.cur.add(*h.sizes.get_unchecked(c) as usize);
     } else {
         let n = (size as usize).div_ceil(BLOCK);
+        let _blocks = blocks_lock();
         let Some(b) = h.take_blocks(n) else { return null_mut() };
         h.blocks[b..b + n].fill(Block { kind: Kind::Tail, ..FREE });
         h.blocks[b] = Block { size: n as u32, live: 0, kind: Kind::Large, class: 0, swept: true };
         o = h.block_ptr(b) as *mut Obj;
-        vm.gcbytes += (n * BLOCK) as u64;
+        count((n * BLOCK) as u64);
     }
     (*o).cls = k;
     (*o).lw = vm.epoch;
@@ -284,4 +311,4 @@ pub unsafe fn newarr(acls: *mut Class, n: i32) -> *mut Obj {
 pub unsafe fn gc() { HEAP.get().collect(); }
 
 /// Keeps an object alive forever.
-pub unsafe fn addroot(o: *mut Obj) { HEAP.get().roots.push(o); }
+pub unsafe fn addroot(o: *mut Obj) { let _held = crate::cores::hold(); HEAP.get().roots.push(o); }

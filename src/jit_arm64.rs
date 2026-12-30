@@ -6,11 +6,14 @@
 
 use crate::asm_arm64::{self as asm, cond, Access, Asm, Jump, Reg, DOUBLE, TMP, W, X, ZR};
 use crate::asm_arm64::{ADD, AND, EOR, LDR, LDR_D, LDR_W, MUL, ORR, SBFM, STR_D, STR_W, SUB, UBFM};
+use crate::cores::publish;
 use crate::heap::sizeclass;
+use crate::interp::VOLATILE;
 use crate::ir::{table_targets, Ir};
 use crate::op::Op;
 use crate::regalloc::{entry_points, members, Registers, Set, Shape};
 use crate::runtime::{cache_miss, call_native, run_slow};
+use crate::thread::HEADER_FLAGS;
 use crate::translate::NOREG;
 use crate::vm::*;
 use std::mem::offset_of;
@@ -298,7 +301,32 @@ impl Compiler<'_> {
         for j in [null, exact, any] { self.asm.land(j); }
         let index = self.get(W, x.c as usize, 1);
         self.asm.add_index(16, array, index, 3);
-        self.asm.store(v, 16, DATA as i32);
+        self.asm.add_imm(X, 16, 16, DATA as i64);
+        self.asm.store_release(v, 16);
+        self.asm.land(done);
+    }
+    /// Takes or releases a monitor that is free, or held once by this thread. The runtime does the rest,
+    /// also when another processor touches the word at the same time.
+    unsafe fn monitor(&mut self, i: usize, enter: bool) {
+        match self.ir.monitor(i) {
+            Ok(v) => { self.load(X, 2, v); self.null_check(v, 2, i); }
+            Err(class) => self.asm.mov_imm(2, class as u64),
+        }
+        self.asm.add_imm(X, 16, 2, offset_of!(Obj, lw) as i64);
+        self.asm.mem(LDR_W, 1, VMR, vm_offset!(me));
+        self.asm.load_exclusive(0, 16, enter);
+        if enter {
+            self.asm.shr_imm(W, asm::UBFM, 2, 0, 20); // owner
+            self.asm.rrr(W, asm::ORR, 1, 1, 0);
+        } else {
+            self.asm.rrr(W, asm::EOR, 1, 1, 0); // leaves the bits of the collector, if nothing else is there
+            self.asm.shr_imm(W, asm::UBFM, 2, 1, HEADER_FLAGS.count_ones() as u8);
+        }
+        let busy = self.asm.b_not_zero(W, 2);
+        self.asm.store_exclusive(2, 1, 16, !enter);
+        let done = self.asm.b_zero(W, 2);
+        self.asm.land(busy);
+        self.slow(i);
         self.asm.land(done);
     }
     /// Bump allocation; the runtime takes over when the run is full.
@@ -436,10 +464,14 @@ impl Compiler<'_> {
                 let seen = (*x.ptr::<ICall>()).n.clamp(1, 4) as i32;
                 let found: Vec<_> = (0..seen).map(|n| {
                     let entry = offset_of!(ICall, e) as i32 + n * size_of::<ICallEntry>() as i32;
-                    self.asm.load(0, 2, entry + offset_of!(ICallEntry, m) as i32);
                     self.asm.load(16, 2, entry + offset_of!(ICallEntry, k) as i32);
+                    self.asm.load(0, 2, entry + offset_of!(ICallEntry, m) as i32);
                     self.asm.cmp(X, 1, 16);
-                    self.asm.b_if(cond::EQ)
+                    // Another thread may be adding the entry: the method can still look null.
+                    let other = self.asm.b_if(cond::NE);
+                    let found = self.asm.b_not_zero(X, 0);
+                    self.asm.land(other);
+                    found
                 }).collect();
                 self.call_runtime(cache_miss as *const (), i);
                 self.asm.load(0, VMR, vm_offset!(ret));
@@ -620,16 +652,30 @@ impl Compiler<'_> {
                 let o = self.get(X, b, 2);
                 self.null_check(b, o, i);
                 self.load_value(&MEMORY[k], a, o, x.imm());
+                if x.c & VOLATILE != 0 { self.asm.fence_loads(); }
             }
             _ if let Some(k) = family(Op::PUTF_B, Op::PUTF_A) => {
                 let o = self.get(X, b, 2);
                 self.null_check(b, o, i);
-                self.store_value(&MEMORY[k], a, o, x.imm());
+                if x.c & VOLATILE != 0 { self.asm.fence(); }
+                if k == type_index(b'A') {
+                    // Whoever sees the reference must see what was written in the object before.
+                    let v = self.get(X, a, 0);
+                    self.asm.add_imm(X, 16, o, x.imm() as i64);
+                    self.asm.store_release(v, 16);
+                } else {
+                    self.store_value(&MEMORY[k], a, o, x.imm());
+                }
+                if x.c & VOLATILE != 0 { self.asm.fence(); }
             }
             Op::GETS | Op::PUTS => {
                 let t = &MEMORY[type_index(if self.ir.fp[a] { b'D' } else { b'J' })]; // whole slots
                 self.asm.mov_imm(2, x.u);
-                if op == Op::GETS { self.load_value(t, a, 2, 0); } else { self.store_value(t, a, 2, 0); }
+                if x.c & VOLATILE != 0 && op == Op::PUTS { self.asm.fence(); }
+                if op == Op::GETS { self.load_value(t, a, 2, 0); }
+                else if t.fp { self.store_value(t, a, 2, 0); }
+                else { let v = self.get(X, a, 0); self.asm.store_release(v, 2); }
+                if x.c & VOLATILE != 0 { if op == Op::GETS { self.asm.fence_loads(); } else { self.asm.fence(); } }
             }
 
             Op::NEW | Op::MKLAM => { self.allocate(x, i); result_non_null = true; }
@@ -658,7 +704,9 @@ impl Compiler<'_> {
                 self.asm.ret();
             }
             Op::FREM | Op::DREM | Op::FCMPL | Op::FCMPG | Op::DCMPL | Op::DCMPG | Op::NEWARR | Op::CONCAT
-            | Op::MONIN | Op::MONOUT | Op::SYNCIN | Op::SYNCOUT | Op::TYPESW => self.slow(i),
+            | Op::TYPESW => self.slow(i),
+            Op::MONIN | Op::SYNCIN => self.monitor(i, true),
+            Op::MONOUT | Op::SYNCOUT => self.monitor(i, false),
             // Null passes any cast.
             Op::RCAST => { let r = self.get(X, a, 0); let j = self.asm.b_not_zero(X, r); self.exit(j, i); }
             // Unresolved or rare: the interpreter does it.
@@ -745,8 +793,10 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     }
     flush_instructions(c.asm.address(start), c.asm.address(c.asm.pos));
     // Old code is never freed: frames may still return to it.
-    method.jmap = Vec::leak(entries).as_mut_ptr();
+    // Other threads look at the table first.
     method.jcode = c.asm.address(start) as *mut u8;
+    publish();
+    (&raw mut method.jmap).write_volatile(Vec::leak(entries).as_mut_ptr());
     if vm.trace > 1 { eprintln!("[jit] {}.{} {} ins -> {} bytes ({} reg)", text((*method.cls).name), text(method.name), method.nins, c.asm.pos - start, c.regs.vreg.len()); }
     true
 }
@@ -786,6 +836,9 @@ unsafe fn flush_instructions(start: u64, end: u64) {
         asm!("dsb ish");
         for p in (start & !(instruction_line - 1)..end).step_by(instruction_line as usize) { asm!("ic ivau, {}", in(reg) p); }
         asm!("dsb ish", "isb");
+        // Other processors must forget instructions they read ahead.
+        const SYNC_CORE: i32 = 1 << 5;
+        if crate::cores::multi() { libc::syscall(libc::SYS_membarrier, SYNC_CORE, 0, 0); }
     }
 }
 
@@ -798,7 +851,7 @@ pub unsafe fn entry(_: *mut Method, offset: u32) -> (*mut u8, u32) { (address(of
 /// Runs compiled code on a frame, through the code at offset 0. The result is one of `EXIT_*`.
 pub unsafe fn enter(code: *mut u8, _: u32, r: *mut Val) -> i32 {
     let trampoline = std::mem::transmute::<*mut u8, extern "C" fn(*mut u8, *mut Val, *mut VM) -> i32>(address(0));
-    trampoline(code, r, &raw mut vm)
+    trampoline(code, r, context())
 }
 pub const EXIT_INTERPRET: i32 = 0;
 pub const EXIT_ENTER: i32 = 1;
@@ -870,6 +923,11 @@ pub unsafe fn init() -> bool {
     leave_with(a, EXIT_NATIVE);
 
     flush_instructions(a.address(0), a.address(a.pos));
+    #[cfg(target_os = "linux")]
+    {
+        const REGISTER_SYNC_CORE: i32 = 1 << 6;
+        libc::syscall(libc::SYS_membarrier, REGISTER_SYNC_CORE, 0, 0);
+    }
     *JIT.get() = Some(Jit { asm, exit });
     true
 }

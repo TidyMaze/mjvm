@@ -1,4 +1,3 @@
 package java.util.concurrent;
-public class ConcurrentLinkedQueue<E> extends LinkedBlockingQueue<E> {
-public ConcurrentLinkedQueue() {} public ConcurrentLinkedQueue(java.util.Collection<? extends E> c) { super(c); }
-}
+import java.util.*;
+public class ConcurrentLinkedQueue<E> extends AbstractQueue<E> implements java.io.Serializable { private final ArrayDeque<E> q = new ArrayDeque<>(); public ConcurrentLinkedQueue() {} public ConcurrentLinkedQueue(Collection<? extends E> c) { addAll(c); } public synchronized boolean offer(E e) { return q.offer(e); } public synchronized E poll() { return q.poll(); } public synchronized E peek() { return q.peek(); } public synchronized int size() { return q.size(); } public synchronized boolean isEmpty() { return q.isEmpty(); } public synchronized boolean contains(Object o) { return q.contains(o); } public synchronized boolean remove(Object o) { return q.remove(o); } public synchronized void clear() { q.clear(); } public Iterator<E> iterator() { return new Snapshot<>(this, this); } public synchronized Object[] toArray() { return q.toArray(); } public synchronized <T> T[] toArray(T[] a) { return q.toArray(a); } }

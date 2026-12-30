@@ -118,6 +118,14 @@ impl Asm {
     }
     pub fn byte(&mut self, b: u8) { self.bytes(&[b]); }
     pub fn imm32(&mut self, v: i32) { self.bytes(&v.to_le_bytes()); }
+    /// Makes earlier writes visible to other processors before later reads: `lock or [rsp], 0`.
+    pub fn fence(&mut self) { self.bytes(&[0xF0, 0x83, 0x0C, 0x24, 0]); }
+    /// `test r, v`, on 32 bits.
+    pub fn test_imm(&mut self, r: Reg, v: u32) { self.rr(D, 0xF7, 0, r); self.imm32(v as i32); }
+    /// `cmp byte [base + disp], 0`.
+    pub fn test_byte(&mut self, base: Reg, disp: i32) { self.rm(D, 0x80, 7, base, disp); self.byte(0); }
+    /// If 32 bits at `[base + disp]` still equal eax, replaces them with `r`: "equal" says if it was done.
+    pub fn compare_exchange(&mut self, r: Reg, base: Reg, disp: i32) { self.byte(0xF0); self.rm(D, 0x0FB1, r, base, disp); }
     pub fn align(&mut self, n: usize, filler: u8) { while !self.pos.is_multiple_of(n) { self.byte(filler); } }
 
     /// Prefixes and opcode. `byte_reg`: without REX, registers 4 to 7 would mean ah to bh.

@@ -1,7 +1,8 @@
 //! mjvm: a compact JVM.
 //!
 //! Bytecode is translated to register code, interpreted, then compiled when hot.
-#![allow(static_mut_refs)] // the VM state is one C-layout struct, used by a single OS thread
+
+#![allow(const_item_mutation)] // `vm` stands for the state of the current carrier: see `vm::Current`
 
 #[cfg(target_arch = "x86_64")]
 mod asm_x64;
@@ -12,6 +13,7 @@ mod bridge;
 mod class;
 #[cfg(not(target_family = "wasm"))]
 mod cli;
+mod cores;
 mod heap;
 mod interp;
 mod io;

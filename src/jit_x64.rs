@@ -5,12 +5,15 @@
 //! calls, so compiled code can return to the interpreter at any instruction ("exit").
 
 use crate::asm_x64::{self as asm, cond, group, Asm, Near, Reg, D, Q, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
-use crate::asm_x64::{ADD, BRANCH, CMP, DOUBLE, FLOAD, FSTORE, IMUL, LEA, LOAD, SINGLE, STORE, SUB, TEST, XOR, XORPS};
+use crate::asm_x64::{ADD, BRANCH, CMP, DOUBLE, FLOAD, FSTORE, IMUL, LEA, LOAD, OR, SINGLE, STORE, SUB, TEST, XOR, XORPS};
+use crate::cores::publish;
 use crate::heap::sizeclass;
+use crate::interp::VOLATILE;
 use crate::ir::{table_targets, Ir};
 use crate::op::Op;
 use crate::regalloc::{entry_points, members, Registers, Set, Shape};
 use crate::runtime::{cache_miss, call_native, run_slow};
+use crate::thread::{HEADER_FLAGS, OWNER};
 use crate::translate::NOREG;
 use crate::vm::*;
 use std::mem::offset_of;
@@ -311,6 +314,37 @@ impl Compiler<'_> {
         self.slow(i);
         self.asm.land(done);
     }
+    /// Takes or releases a monitor that is free, or held once by this thread: one atomic instruction.
+    /// The runtime does the rest.
+    unsafe fn monitor(&mut self, i: usize, enter: bool) {
+        match self.ir.monitor(i) {
+            Ok(v) => { self.load(Q, RDX, v); self.null_check(v, RDX, i); }
+            Err(class) => self.asm.mov_imm(RDX, class as u64),
+        }
+        let word = offset_of!(Obj, lw) as i32;
+        self.asm.rm(D, LOAD, RAX, RDX, word);
+        self.asm.rm(D, LOAD, RCX, R15, vm_offset!(me));
+        if enter {
+            self.asm.rr(D, OR, RCX, RAX);
+            self.asm.test_imm(RAX, OWNER);
+        } else {
+            self.asm.rr(D, XOR, RCX, RAX); // leaves the bits of the collector, if nothing else is there
+            self.asm.test_imm(RCX, !HEADER_FLAGS);
+        }
+        let busy = self.asm.jcc(cond::NE);
+        // Alone, a plain write does, and is much faster.
+        self.asm.test_byte(R15, vm_offset!(multi));
+        let several = self.asm.jcc_short(cond::NE);
+        self.asm.rm(D, STORE, RCX, RDX, word);
+        let done_alone = self.asm.jmp();
+        self.asm.land_short(several);
+        self.asm.compare_exchange(RCX, RDX, word);
+        let done = self.asm.jcc(cond::EQ);
+        self.asm.land(busy);
+        self.slow(i);
+        self.asm.land(done);
+        self.asm.land(done_alone);
+    }
     /// Bump allocation; the runtime takes over when the run is full.
     unsafe fn allocate(&mut self, x: &Ins, i: usize) {
         let k: *mut Class = x.ptr();
@@ -453,8 +487,9 @@ impl Compiler<'_> {
                 let seen = (*x.ptr::<ICall>()).n.clamp(1, 4) as i32;
                 let found: Vec<_> = (0..seen).map(|n| {
                     let entry = offset_of!(ICall, e) as i32 + n * size_of::<ICallEntry>() as i32;
-                    self.asm.load(RAX, RDX, entry + offset_of!(ICallEntry, m) as i32);
+                    // In this order: other threads may be adding entries, method first.
                     self.asm.rm(Q, CMP, RCX, RDX, entry + offset_of!(ICallEntry, k) as i32);
+                    self.asm.load(RAX, RDX, entry + offset_of!(ICallEntry, m) as i32);
                     self.asm.jcc_short(cond::EQ)
                 }).collect();
                 self.asm.rm(Q, LEA, RDI, RBX, frame);
@@ -655,6 +690,7 @@ impl Compiler<'_> {
                 self.null_check(b, o, i);
                 let v = self.store_value(t, a);
                 self.asm.rm(t.wide, t.store, v, o, x.imm());
+                if x.c & VOLATILE != 0 { self.asm.fence(); }
             }
             Op::GETS | Op::PUTS => {
                 let t = &ACCESS[type_index(if self.ir.fp[a] { b'D' } else { b'J' })]; // whole slots
@@ -666,6 +702,7 @@ impl Compiler<'_> {
                 } else {
                     let v = self.store_value(t, a);
                     self.asm.rm(t.wide, t.store, v, RDX, 0);
+                    if x.c & VOLATILE != 0 { self.asm.fence(); }
                 }
             }
 
@@ -698,7 +735,9 @@ impl Compiler<'_> {
                 self.asm.ret();
             }
             Op::FREM | Op::DREM | Op::FCMPL | Op::FCMPG | Op::DCMPL | Op::DCMPG | Op::NEWARR | Op::CONCAT
-            | Op::MONIN | Op::MONOUT | Op::SYNCIN | Op::SYNCOUT | Op::TYPESW => self.slow(i),
+            | Op::TYPESW => self.slow(i),
+            Op::MONIN | Op::SYNCIN => self.monitor(i, true),
+            Op::MONOUT | Op::SYNCOUT => self.monitor(i, false),
             // Null passes any cast.
             Op::RCAST => { let r = self.get(Q, a, RAX); self.asm.rr(Q, TEST, r, r); self.exit_if(cond::NE, i); }
             // Unresolved or rare: the interpreter does it.
@@ -732,7 +771,7 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     let mut labels = vec![0; len + 1];
     for &i in &shape.starts {
         if shape.leader[i] { c.non_null = 0; }
-        if shape.header[i] { c.asm.align(16, 0x90); }
+        if shape.header[i] { c.asm.align(32, 0x90); }
         labels[i] = c.asm.pos;
         if shape.header[i] {
             c.asm.ri(D, group::SUB, R14, 1);
@@ -778,8 +817,10 @@ pub unsafe fn compile(m: *mut Method) -> bool {
         }
     }
     // Old code is never freed: frames may still return to it.
-    method.jmap = Vec::leak(entries).as_mut_ptr();
+    // Other threads look at the table first.
     method.jcode = c.asm.address(start) as *mut u8;
+    publish();
+    (&raw mut method.jmap).write_volatile(Vec::leak(entries).as_mut_ptr());
     if vm.trace > 1 { eprintln!("[jit] {}.{} {} ins -> {} bytes ({} reg)", text((*method.cls).name), text(method.name), method.nins, c.asm.pos - start, c.regs.vreg.len()); }
     true
 }
@@ -803,7 +844,7 @@ pub unsafe fn entry(_: *mut Method, offset: u32) -> (*mut u8, u32) { (address(of
 /// Runs compiled code on a frame, through the code at offset 0. The result is one of `EXIT_*`.
 pub unsafe fn enter(code: *mut u8, _: u32, r: *mut Val) -> i32 {
     let trampoline = std::mem::transmute::<*mut u8, extern "C" fn(*mut u8, *mut Val, *mut VM) -> i32>(address(0));
-    trampoline(code, r, &raw mut vm)
+    trampoline(code, r, context())
 }
 pub const EXIT_INTERPRET: i32 = 0;
 pub const EXIT_ENTER: i32 = 1;

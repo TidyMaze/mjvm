@@ -22,7 +22,7 @@ public abstract class Accessor {
     void method(int flags, String name, String d, int stack, int locals) { u2(methods, flags); u2(methods, utf(name)); u2(methods, utf(d)); u2(methods, 1); u2(methods, utf("Code")); u4(methods, 12 + code.size()); u2(methods, stack); u2(methods, locals); u4(methods, code.size()); byte[] b = code.toByteArray(); methods.write(b, 0, b.length); u4(methods, 0); code.reset(); count++; }
     Class<?> define(String name, String sup, String... ifs) { ByteArrayOutputStream o = new ByteArrayOutputStream(); int me = cls(name), s = cls(sup); int[] is = new int[ifs.length]; for (int i = 0; i < is.length; i++) is[i] = cls(ifs[i]); u4(o, 0xCAFEBABE); u4(o, 50); u2(o, n); byte[] b = pool.toByteArray(); o.write(b, 0, b.length); u2(o, 0x1021); u2(o, me); u2(o, s); u2(o, is.length); for (int i : is) u2(o, i); u2(o, 0); u2(o, count); b = methods.toByteArray(); o.write(b, 0, b.length); u2(o, 0); return Class.define0(o.toByteArray()); }
   }
-  static String name() { return "java/lang/reflect/$Generated" + ++serial; }
+  static String name() { synchronized (Accessor.class) { return "java/lang/reflect/$Generated" + ++serial; } }
   static List<String> split(String d) { List<String> l = new ArrayList<>(); int i = 1; while (d.charAt(i) != ')') { int j = i; while (d.charAt(j) == '[') j++; j = d.charAt(j) == 'L' ? d.indexOf(';', j) + 1 : j + 1; l.add(d.substring(i, j)); i = j; } return l; }
   static final String CALL = "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
   private static Accessor finish(Writer w, int stack) { w.op(176); w.method(1, "$call", CALL, stack, 3); return (Accessor) w.define(name(), "java/lang/reflect/Accessor").allocate0(); }

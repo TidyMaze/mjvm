@@ -2,13 +2,13 @@
 
 # ☕ mjvm
 
-**A whole JVM in about 1 MB. JIT included.**
+**A whole JVM in about 1 MB. JIT included, all your cores too.**
 
 Written from scratch in Rust. Runs modern Java 21 on x86-64, on ARM64, and in your browser.
 
 [![CI](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml/badge.svg)](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ff5a36)
-![Rust](https://img.shields.io/badge/Rust-~8k_lines-dea584)
+![Rust](https://img.shields.io/badge/Rust-~9k_lines-dea584)
 ![Dependencies](https://img.shields.io/badge/dependencies-3_small_crates-2ea043)
 ![WebAssembly](https://img.shields.io/badge/WebAssembly-with_JIT-654ff0)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
@@ -22,8 +22,9 @@ Hello!
 ```
 
 - ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 1.14 MB binary holds the VM, the JIT, the GC and the Java library.
-- 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, green threads, `CompletableFuture`.
+- 🪶 **Tiny.** One 1.23 MB binary holds the VM, the JIT, the GC and the Java library.
+- 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, `CompletableFuture`.
+- 🧵 **All your cores.** Java threads are light, and spread over every core: 50,000 Cats Effect fibers finish in 0.36 s on two cores, 0.62 s on HotSpot.
 - 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
 - 🌍 **Runs in the browser.** The VM compiles your hot Java methods to WebAssembly on the fly.
 - 🦀 **Rust.** Class files, jars and generated code are written and read with bounds checks. `unsafe` is for what a JVM cannot avoid: raw objects, frames, and running that code.
@@ -47,7 +48,7 @@ out/mjvm -cp out/e Serveur 8080
 curl localhost:8080/hello
 ```
 
-Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-verbose:gc`, `-verbose:jit`.
+Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-XX:ActiveProcessorCount=N`, `-verbose:gc`, `-verbose:jit`.
 
 ## 📊 Benchmarks
 
@@ -97,6 +98,8 @@ One run each, in the CI.
 
 </details>
 
+On two cores, two threads do twice the arithmetic of one thread in 8% more time.
+
 One machine, Linux x86-64, median of 5 runs, JIT warm-up included. Reproduce with `make bench`. HotSpot is far more complete, and pulls ahead on large, long-running programs.
 
 ## 📦 Real programs
@@ -127,11 +130,14 @@ flowchart LR
 
 **The trick:** Java call frames live on their own stack, never on the native stack. Even a method inlined by the JIT keeps the memory slots its frame would have had. So compiled code can bail out to the interpreter at *any* instruction, and switching threads is just switching a pointer.
 
+**On several cores:** one system thread per core takes Java threads from a common list and runs them. Each has its own allocation area. Loading classes, compiling and scheduling share one lock; monitors and atomics are single instructions when nobody competes. The collector stops everyone. As long as a program has one thread, none of this costs anything.
+
 | File | What it does |
 |---|---|
 | `src/class.rs` | Loads classes, lays out fields, builds vtables |
 | `src/translate.rs` | Turns stack bytecode into register code; lambdas |
-| `src/interp.rs`, `thread.rs` | Interpreter, exceptions; green threads, monitors |
+| `src/interp.rs`, `thread.rs` | Interpreter, exceptions; light threads, monitors |
+| `src/cores.rs` | Running Java threads on every core, stopping them all for a collection |
 | `src/ir.rs` | Inlining, shared by all JITs |
 | `src/regalloc.rs` | Liveness and register allocation by graph coloring |
 | `src/jit_x64.rs`, `asm_x64.rs` | x86-64 compiler; instruction encoder |
@@ -149,6 +155,7 @@ flowchart LR
 ```bash
 make test        # every test program must print exactly what HotSpot prints
 make test-apps   # programs using real libraries, downloaded from Maven Central
+make stress      # threads on 1 to 8 cores, again and again
 make fuzz        # random Java programs: JIT vs interpreter vs HotSpot
 make test-wasm   # in WebAssembly: needs Node.js, and rustup target add wasm32-wasip1
 make site        # demo page, in out/site
@@ -162,6 +169,7 @@ make site        # demo page, in out/site
 - [x] ARM64 JIT
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
+- [x] Threads on several cores
 - [x] Reflection, method handles, `java.time`, real-world libraries
 - [x] Rewritten from C to Rust, at about the same speed
 
@@ -170,7 +178,7 @@ make site        # demo page, in out/site
 A learning project, not a drop-in replacement for your production JVM.
 
 - No bytecode verifier: do not run untrusted `.class` files.
-- Green threads share one core: concurrency, not parallelism.
+- The collector uses one core, and parallel streams run in order on one thread. In WebAssembly, threads share one core.
 - Native JITs for x86-64 and ARM64, tested on Linux and on macOS (Apple silicon).
 - No JDBC, serialization, HTTPS, HTTP client or subprocesses. `invokedynamic` covers what javac and scalac emit, not custom bootstrap methods.
 - Time zones: UTC and fixed offsets. Dates and numbers are formatted in English.

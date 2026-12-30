@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - run: rustup update stable && rustup default stable
-      - run: make test
+      - run: make test stress
       - uses: actions/cache@v5
         with: { path: out/jars, key: "jars-macos-${{ hashFiles('tests/apps.sh') }}" }
       - name: Programs using real libraries

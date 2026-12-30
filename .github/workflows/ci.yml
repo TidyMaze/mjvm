@@ -18,6 +18,8 @@ jobs:
       - run: rustup update stable && rustup default stable && rustup target add wasm32-wasip1
       - name: Tests, native and WebAssembly
         run: make test-wasm
+      - name: Races between cores
+        run: make stress
       - uses: actions/cache@v5
         with: { path: out/jars, key: "jars-${{ hashFiles('tests/apps.sh') }}" }
       - name: Programs using real libraries
@@ -35,7 +37,7 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - run: rustup update stable && rustup default stable
-      - run: make test
+      - run: make test stress
       - uses: actions/cache@v5
         with: { path: out/jars, key: "jars-${{ hashFiles('tests/apps.sh') }}" }
       - name: Programs using real libraries

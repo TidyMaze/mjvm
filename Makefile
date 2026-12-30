@@ -34,10 +34,13 @@ test-apps: out/mjvm
 	tests/apps.sh out/mjvm
 test-wasm: test out/mjvm.wasm
 	tests/wasm.sh
+# Races between cores
+stress: test
+	tests/stress.sh
 fuzz: out/mjvm
 	python3 tests/fuzz.py 1 100
 bench: out/mjvm
 	bench/run.sh
 clean:
 	rm -rf out target
-.PHONY: static wasm site test test-apps test-wasm fuzz bench clean
+.PHONY: static wasm site test test-apps test-wasm stress fuzz bench clean
