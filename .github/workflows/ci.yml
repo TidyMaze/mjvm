@@ -21,7 +21,8 @@ jobs:
       - uses: actions/cache@v5
         with: { path: out/jars, key: "jars-${{ hashFiles('tests/apps.sh') }}" }
       - name: Programs using real libraries
-        run: make test-apps
+        # Maven Central limits the requests of shared runners: this is its mirror for such uses.
+        run: MAVEN=https://maven-central.storage-download.googleapis.com/maven2 make test-apps
       # Other programs at each run. The seed is in the log: python3 tests/fuzz.py <seed> 60
       - name: Fuzz against HotSpot
         run: WASM=1 python3 tests/fuzz.py ${{ github.run_number }} 60 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
