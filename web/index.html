@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><title>Mini JVM navigateur</title>
-<meta name="claude:search" content="Une petite machine virtuelle Java écrite en C et compilée en WebAssembly. On choisit un programme Java d'exemple, on lit son code, on le lance et on voit sa sortie dans un grand écran noir. On peut aussi charger ses propres fichiers .class. Autres noms : JVM dans le navigateur, bac à sable Java.">
+<meta name="claude:search" content="Une petite machine virtuelle Java écrite en Rust et compilée en WebAssembly. On choisit un programme Java d'exemple, on lit son code, on le lance et on voit sa sortie dans un grand écran noir. On peut aussi charger ses propres fichiers .class. Autres noms : JVM dans le navigateur, bac à sable Java.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;600&family=JetBrains+Mono&display=swap">
 <style>
@@ -30,7 +30,7 @@ pre{margin:0;overflow:auto;font:14px/1.45 "JetBrains Mono",ui-monospace,monospac
 @media(max-width:760px){#duo{grid-template-columns:minmax(0,1fr)}#ecran{height:400px}#out{font-size:13px}#out.grille{font-size:clamp(7px,2.35vw,14px)}#src{height:auto;max-height:420px}}
 </style>
 <h1>Mini JVM</h1>
-<p>Une machine virtuelle Java écrite de zéro en C. Elle tourne ici, dans ton navigateur, sans serveur. Choisis un programme et lance-le.</p>
+<p>Une machine virtuelle Java écrite de zéro en Rust. Elle tourne ici, dans ton navigateur, sans serveur. Choisis un programme et lance-le.</p>
 <div class="row" id="choix"></div>
 <div class="row"><button id="go" disabled>Lancer</button><button id="jit" aria-pressed="true">JIT activé</button><label class="f">Ouvrir mes .class<input id="fic" type="file" accept=".class" multiple style="position:absolute;opacity:0;width:1px"></label></div>
 <div id="duo"><div id="ecran"><pre id="out" tabindex="0" aria-label="Sortie du programme"></pre><div id="etat"><span id="msg">Chargement de la JVM…</span><span id="tps"></span></div></div>

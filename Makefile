@@ -7,6 +7,10 @@ RUST := $(wildcard src/*.rs) Cargo.toml Cargo.lock .cargo/config.toml
 out/mjvm: $(RUST) out/lib.bin
 	cargo build --release
 	cp target/release/mjvm $@
+# Without any dependency. Needs: rustup target add x86_64-unknown-linux-musl
+static: out/lib.bin
+	cargo build --release --target x86_64-unknown-linux-musl
+	cp target/x86_64-unknown-linux-musl/release/mjvm out/mjvm-static
 # The Java library, embedded in the binary
 out/lib.bin: $(LIB) $(HTTP) tools/Pack.java
 	rm -rf out/lib; mkdir -p out/lib
@@ -33,4 +37,4 @@ bench: out/mjvm
 	bench/run.sh
 clean:
 	rm -rf out target
-.PHONY: wasm site test test-wasm fuzz bench clean
+.PHONY: static wasm site test test-wasm fuzz bench clean

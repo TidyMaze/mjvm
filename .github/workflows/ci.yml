@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-wasip1
+      - name: Tests, native and WebAssembly
+        run: make test-wasm
+      # Other programs at each run. The seed is in the log: python3 tests/fuzz.py <seed> 60
+      - name: Fuzz against HotSpot
+        run: WASM=1 python3 tests/fuzz.py ${{ github.run_number }} 60 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
