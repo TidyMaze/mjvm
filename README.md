@@ -171,7 +171,7 @@ A learning project, not a drop-in replacement for your production JVM.
 
 - No bytecode verifier: do not run untrusted `.class` files.
 - Green threads share one core: concurrency, not parallelism.
-- Native JITs for x86-64 and ARM64. Tested on Linux.
+- Native JITs for x86-64 and ARM64, tested on Linux. The macOS version compiles, but has not been run yet.
 - No JDBC, serialization, HTTPS, HTTP client or subprocesses. `invokedynamic` covers what javac and scalac emit, not custom bootstrap methods.
 - Time zones: UTC and fixed offsets. Dates and numbers are formatted in English.
 - Weak and soft references are never cleared. Class loaders share one namespace.
