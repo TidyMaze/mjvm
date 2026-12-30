@@ -4,11 +4,11 @@
 
 **A whole JVM in about 1 MB. JIT included.**
 
-Written from scratch in Rust. Runs modern Java 21 on Linux and in your browser.
+Written from scratch in Rust. Runs modern Java 21 on x86-64, on ARM64, and in your browser.
 
 [![CI](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml/badge.svg)](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ff5a36)
-![Rust](https://img.shields.io/badge/Rust-~6.5k_lines-dea584)
+![Rust](https://img.shields.io/badge/Rust-~8k_lines-dea584)
 ![Dependencies](https://img.shields.io/badge/dependencies-3_small_crates-2ea043)
 ![WebAssembly](https://img.shields.io/badge/WebAssembly-with_JIT-654ff0)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
@@ -21,7 +21,7 @@ $ out/mjvm -cp . Hello       # starts, runs and exits in about 3 ms
 Hello!
 ```
 
-- ⚡ **Fast.** Two JITs, x86-64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
+- ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
 - 🪶 **Tiny.** One 1.12 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, green threads, `CompletableFuture`.
 - 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
@@ -54,6 +54,28 @@ Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-verbose:gc`, `-verbose:j
 ![Benchmarks](docs/bench.svg)
 
 Hello World, from launch to exit: about **3 ms** for mjvm, about **45 ms** for HotSpot.
+
+<details>
+<summary>On ARM64: the JIT makes it 5 to 14 times faster</summary>
+
+| Milliseconds, GitHub's ARM runner | Interpreter | JIT | HotSpot |
+|---|---|---|---|
+| lambdas | 777 | 65 | 146 |
+| HashMap | 546 | 50 | 87 |
+| sort | 726 | 135 | 188 |
+| trees + GC | 326 | 63 | 78 |
+| strings | 696 | 53 | 54 |
+| sieve | 1379 | 163 | 164 |
+| nbody | 1133 | 107 | 105 |
+| mandelbrot | 773 | 111 | 78 |
+| matrices | 416 | 61 | 36 |
+| fib(38) | 1750 | 187 | 100 |
+| lcg % | 692 | 81 | 39 |
+| streams | 696 | 50 | 10 |
+
+One run each, in the CI.
+
+</details>
 
 <details>
 <summary>In WebAssembly: the JIT makes it 1.5 to 20 times faster</summary>
@@ -96,8 +118,10 @@ flowchart LR
   A[.class / .jar] --> B[Register code]
   B --> C[Interpreter]
   C -- hot method --> D[x86-64 JIT]
+  C -- hot method --> F[ARM64 JIT]
   C -- hot method --> E[WebAssembly JIT]
   D -- rare case --> C
+  F -- rare case --> C
   E -- rare case --> C
 ```
 
@@ -108,8 +132,10 @@ flowchart LR
 | `src/class.rs` | Loads classes, lays out fields, builds vtables |
 | `src/translate.rs` | Turns stack bytecode into register code; lambdas |
 | `src/interp.rs`, `thread.rs` | Interpreter, exceptions; green threads, monitors |
-| `src/ir.rs` | Inlining, shared by both JITs |
-| `src/jit_x64.rs`, `asm.rs` | x86-64: liveness, graph coloring; instruction encoder |
+| `src/ir.rs` | Inlining, shared by all JITs |
+| `src/regalloc.rs` | Liveness and register allocation by graph coloring |
+| `src/jit_x64.rs`, `asm_x64.rs` | x86-64 compiler; instruction encoder |
+| `src/jit_arm64.rs`, `asm_arm64.rs` | ARM64 compiler; instruction encoder |
 | `src/jit_wasm.rs` | WebAssembly: one module per hot method |
 | `src/heap.rs` | Bump allocation, mark, lazy sweep |
 | `src/bridge.rs` | Classes generated for calls to method handles |
@@ -133,6 +159,7 @@ make site        # demo page, in out/site
 ## 🗺️ Roadmap
 
 - [x] x86-64 JIT with inlining
+- [x] ARM64 JIT
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server
 - [x] Reflection, method handles, `java.time`, real-world libraries
@@ -144,7 +171,7 @@ A learning project, not a drop-in replacement for your production JVM.
 
 - No bytecode verifier: do not run untrusted `.class` files.
 - Green threads share one core: concurrency, not parallelism.
-- Native JIT on x86-64 only, tested on Linux.
+- Native JITs for x86-64 and ARM64. Tested on Linux.
 - No JDBC, serialization, HTTPS, HTTP client or subprocesses. `invokedynamic` covers what javac and scalac emit, not custom bootstrap methods.
 - Time zones: UTC and fixed offsets. Dates and numbers are formatted in English.
 - Weak and soft references are never cleared. Class loaders share one namespace.

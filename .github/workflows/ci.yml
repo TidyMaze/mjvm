@@ -26,12 +26,9 @@ jobs:
       # Other programs at each run. The seed is in the log: python3 tests/fuzz.py <seed> 60
       - name: Fuzz against HotSpot
         run: WASM=1 python3 tests/fuzz.py ${{ github.run_number }} 60 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
-  # The ARM64 JIT, on real processors.
+  # The ARM64 JIT, on a real processor. See also macos.yml.
   arm:
-    strategy:
-      fail-fast: false
-      matrix: { os: [ubuntu-24.04-arm, macos-latest] }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -40,7 +37,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: make test
       - uses: actions/cache@v5
-        with: { path: out/jars, key: "jars-${{ hashFiles('tests/apps.sh') }}", enableCrossOsArchive: true }
+        with: { path: out/jars, key: "jars-${{ hashFiles('tests/apps.sh') }}" }
       - name: Programs using real libraries
         run: MAVEN=https://maven-central.storage-download.googleapis.com/maven2 make test-apps
       - name: Fuzz against HotSpot
