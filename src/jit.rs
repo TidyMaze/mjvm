@@ -1,8 +1,10 @@
 //! When to compile, and how to get in and out of compiled code. The compilers are in
-//! `jit_x64` and `jit_wasm`.
+//! `jit_x64`, `jit_arm64` and `jit_wasm`.
 
 #[cfg(target_arch = "x86_64")]
 use crate::jit_x64 as backend;
+#[cfg(target_arch = "aarch64")]
+use crate::jit_arm64 as backend;
 #[cfg(target_family = "wasm")]
 use crate::jit_wasm as backend;
 use crate::op::Op;
@@ -31,7 +33,7 @@ pub enum Exit {
 }
 
 /// Elsewhere, everything is interpreted.
-#[cfg(not(any(target_arch = "x86_64", target_family = "wasm")))]
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64", target_family = "wasm")))]
 mod backend {
     use crate::vm::*;
     pub const EXIT_INTERPRET: i32 = 0;

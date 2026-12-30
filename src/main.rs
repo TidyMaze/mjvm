@@ -4,7 +4,10 @@
 #![allow(static_mut_refs)] // the VM state is one C-layout struct, used by a single OS thread
 
 #[cfg(target_arch = "x86_64")]
-mod asm;
+mod asm_x64;
+#[cfg(any(target_arch = "aarch64", test))]
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+mod asm_arm64;
 mod bridge;
 mod class;
 #[cfg(not(target_family = "wasm"))]
@@ -12,15 +15,21 @@ mod cli;
 mod heap;
 mod interp;
 mod io;
-#[cfg_attr(not(any(target_arch = "x86_64", target_family = "wasm")), allow(dead_code))]
+#[cfg_attr(not(any(target_arch = "x86_64", target_arch = "aarch64", target_family = "wasm")), allow(dead_code))]
 mod ir;
 mod jit;
+#[cfg(target_arch = "aarch64")]
+mod jit_arm64;
 #[cfg(target_family = "wasm")]
 mod jit_wasm;
 #[cfg(target_arch = "x86_64")]
 mod jit_x64;
 mod native;
 mod op;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod regalloc;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod runtime;
 mod thread;
 mod translate;
 mod vm;

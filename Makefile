@@ -7,10 +7,11 @@ RUST := $(wildcard src/*.rs) Cargo.toml Cargo.lock .cargo/config.toml
 out/mjvm: $(RUST) out/lib.bin
 	cargo build --release
 	cp target/release/mjvm $@
-# Without any dependency. Needs: rustup target add x86_64-unknown-linux-musl
+# For Linux, without any dependency. Needs: rustup target add $(TARGET). TARGET=aarch64-unknown-linux-musl for ARM.
+TARGET ?= $(shell uname -m)-unknown-linux-musl
 static: out/lib.bin
-	cargo build --release --target x86_64-unknown-linux-musl
-	cp target/x86_64-unknown-linux-musl/release/mjvm out/mjvm-static
+	cargo build --release --target $(TARGET)
+	cp target/$(TARGET)/release/mjvm out/mjvm-static
 # The Java library, embedded in the binary
 out/lib.bin: $(LIB) $(EXT) tools/Pack.java tools/startup.txt
 	rm -rf out/lib; mkdir -p out/lib

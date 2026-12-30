@@ -7,23 +7,31 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Static on Linux: runs on any distribution. macOS has no static binaries.
+          - { os: ubuntu-latest, name: linux-x86_64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      TARGET: x86_64-unknown-linux-musl # static: runs on any distribution
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
-      - run: rustup update stable && rustup default stable && rustup target add $TARGET
-      - run: make static && tests/run.sh out/mjvm-static && tests/run.sh out/mjvm-static -Xint
+      - run: rustup update stable && rustup default stable ${{ matrix.target && format('&& rustup target add {0}', matrix.target) }}
+      - run: ${{ matrix.target && format('make static TARGET={0} && cp out/mjvm-static out/mjvm', matrix.target) || 'make' }}
+      - run: tests/run.sh out/mjvm && tests/run.sh out/mjvm -Xint
       - name: Package
         run: |
-          name=mjvm-$GITHUB_REF_NAME-linux-x86_64
-          mkdir $name && cp out/mjvm-static $name/mjvm && cp LICENSE README.md $name
-          tar czf $name.tar.gz $name && sha256sum $name.tar.gz > $name.tar.gz.sha256
+          name=mjvm-$GITHUB_REF_NAME-${{ matrix.name }}
+          mkdir $name && cp out/mjvm LICENSE README.md $name
+          tar czf $name.tar.gz $name && shasum -a 256 $name.tar.gz > $name.tar.gz.sha256
+      # Three jobs may try to create it: only the first one succeeds.
       - run: |
-          gh release view $GITHUB_REF_NAME || gh release create $GITHUB_REF_NAME --generate-notes --verify-tag
+          gh release view $GITHUB_REF_NAME || gh release create $GITHUB_REF_NAME --generate-notes --verify-tag || gh release view $GITHUB_REF_NAME
           gh release upload $GITHUB_REF_NAME mjvm-*.tar.gz mjvm-*.sha256 --clobber
         env:
           GH_TOKEN: ${{ github.token }}

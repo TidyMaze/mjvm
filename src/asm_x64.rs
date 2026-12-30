@@ -3,7 +3,7 @@
 //! Opcodes are numbers as in the Intel manual, mandatory prefix included: `0xF2_0F58` is addsd.
 //! Every write is bounds checked, so running out of space can never corrupt memory.
 
-pub type Reg = u8;
+pub use crate::regalloc::Reg;
 pub const RAX: Reg = 0;
 pub const RCX: Reg = 1;
 pub const RDX: Reg = 2;

@@ -4,13 +4,13 @@
 //! and xmm1 are scratch; the others hold virtual registers. Everything lives in the Java frame across
 //! calls, so compiled code can return to the interpreter at any instruction ("exit").
 
-use crate::asm::{self, cond, group, Asm, Near, Reg, D, Q, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
-use crate::asm::{ADD, BRANCH, CMP, DOUBLE, FLOAD, FSTORE, IMUL, LEA, LOAD, SINGLE, STORE, SUB, TEST, XOR, XORPS};
-use crate::class::icfind;
+use crate::asm_x64::{self as asm, cond, group, Asm, Near, Reg, D, Q, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP};
+use crate::asm_x64::{ADD, BRANCH, CMP, DOUBLE, FLOAD, FSTORE, IMUL, LEA, LOAD, SINGLE, STORE, SUB, TEST, XOR, XORPS};
 use crate::heap::sizeclass;
-use crate::interp::slowop;
 use crate::ir::{table_targets, Ir};
 use crate::op::Op;
+use crate::regalloc::{entry_points, members, Registers, Set, Shape};
+use crate::runtime::{cache_miss, call_native, run_slow};
 use crate::translate::NOREG;
 use crate::vm::*;
 use std::mem::offset_of;
@@ -20,18 +20,6 @@ const CODE_SIZE: usize = 32 << 20;
 /// Registers holding virtual registers. Floating point ones are xmm2 to xmm15.
 const GENERAL: [Reg; 9] = [RSI, RDI, 8, 9, 10, 11, RBP, 12, 13];
 
-/// Set of virtual registers, limited to the most used ones.
-type Set = u128;
-const MAX_CANDIDATES: usize = 128;
-fn members(mut s: Set) -> impl Iterator<Item = usize> {
-    std::iter::from_fn(move || {
-        if s == 0 { return None; }
-        let i = s.trailing_zeros() as usize;
-        s &= s - 1;
-        Some(i)
-    })
-}
-
 struct Jit {
     asm: Asm,
     /// Shared tail of exits: returns to the interpreter, which continues at the instruction in rax.
@@ -40,36 +28,6 @@ struct Jit {
 static JIT: Global<Option<Jit>> = Global::new(None);
 
 macro_rules! vm_offset { ($($f:tt)*) => { offset_of!(VM, $($f)*) as i32 }; }
-
-// ---- Runtime calls made by compiled code. A non-zero result means: exit at this instruction.
-
-extern "C" fn run_slow(r: *mut Val, pc: *mut Ins) -> i32 {
-    unsafe {
-        let allocates = matches!(crate::translate::op_of(&*pc), Op::NEW | Op::NEWARR | Op::CONCAT | Op::MKLAM | Op::MULTI);
-        if allocates && vm.gcbytes > vm.gclimit { return 1; } // the interpreter will collect
-        set_frame_pc(r, pc);
-        vm.r = r;
-        // The interpreter runs the instruction again, and throws the exception itself.
-        if slowop(r, pc) != 0 { vm.exc = null_mut(); return 1; }
-        0
-    }
-}
-extern "C" fn cache_miss(r: *mut Val, pc: *mut Ins) -> i32 {
-    unsafe {
-        let receiver = (*r.add(*(pc.add(1) as *const u16) as usize)).a;
-        let m = icfind((*pc).ptr(), (*receiver).cls);
-        vm.ret.p = m.cast();
-        m.is_null() as i32
-    }
-}
-extern "C" fn call_native(r: *mut Val) -> i32 {
-    unsafe {
-        let Some(native) = (*frame_method(r)).func else { unreachable!() };
-        vm.r = frame_prev(r);
-        vm.ret = native(r);
-        (!vm.exc.is_null() || vm.resched != 0) as i32
-    }
-}
 
 // ---- Compilation of one method
 
@@ -85,15 +43,7 @@ enum Fix { Jump(Near, usize, Target), TableEntry(usize, usize) }
 struct Compiler<'a> {
     asm: &'a mut Asm,
     ir: Ir,
-    /// Virtual register -> candidate number, and back.
-    candidate: Vec<Option<u8>>,
-    vreg: Vec<usize>,
-    /// Machine register of each candidate.
-    color: Vec<Option<Reg>>,
-    live_in: Vec<Set>,
-    live_out: Vec<Set>,
-    /// Candidates that are ever written: the others never need saving.
-    written: Set,
+    regs: Registers,
     /// Known not to be null here, and everywhere.
     non_null: Set,
     always_non_null: Set,
@@ -115,8 +65,8 @@ const ACCESS: [Access; 8] = [
 ];
 
 impl Compiler<'_> {
-    fn bit(&self, v: usize) -> Set { self.candidate[v].map_or(0, |c| 1 << c) }
-    fn loc(&self, v: usize) -> Option<Reg> { self.candidate[v].and_then(|c| self.color[c as usize]) }
+    fn bit(&self, v: usize) -> Set { self.regs.bit(v) }
+    fn loc(&self, v: usize) -> Option<Reg> { self.regs.loc(v) }
     fn home(&self, v: usize) -> i32 { self.ir.home[v] as i32 * 8 }
 
     // ---- Moving virtual registers around
@@ -158,14 +108,14 @@ impl Compiler<'_> {
     }
     /// Writes registers to their home in the frame.
     fn spill(&mut self, s: Set) {
-        for c in members(s & self.written) {
-            let (Some(r), v) = (self.color[c], self.vreg[c]) else { continue };
+        for c in members(s & self.regs.written) {
+            let (Some(r), v) = (self.regs.color[c], self.regs.vreg[c]) else { continue };
             if self.ir.fp[v] { self.asm.rm(D, DOUBLE | FSTORE, r, RBX, self.home(v)); } else { self.asm.store(r, RBX, self.home(v)); }
         }
     }
     fn reload(&mut self, s: Set) {
         for c in members(s) {
-            let (Some(r), v) = (self.color[c], self.vreg[c]) else { continue };
+            let (Some(r), v) = (self.regs.color[c], self.regs.vreg[c]) else { continue };
             if self.ir.fp[v] { self.asm.rm(D, DOUBLE | FLOAD, r, RBX, self.home(v)); } else { self.asm.load(r, RBX, self.home(v)); }
         }
     }
@@ -191,13 +141,13 @@ impl Compiler<'_> {
     }
     /// Runs an instruction in the runtime.
     fn slow(&mut self, i: usize) {
-        self.spill(self.live_in[i]);
+        self.spill(self.regs.live_in[i]);
         self.write_frames(self.ir.body[i] as usize);
         self.asm.rm(Q, LEA, RDI, RBX, self.frame_offset(i));
         self.asm.mov_imm(RSI, self.ir.origin[i] as u64);
         call_runtime(self.asm, run_slow as *const () as u64);
         self.exit_if_saved(cond::NE, i);
-        self.reload(self.live_out[i]);
+        self.reload(self.regs.live_out[i]);
     }
     /// Exits if v, held in r, is null.
     fn null_check(&mut self, v: usize, r: Reg, i: usize) {
@@ -206,91 +156,6 @@ impl Compiler<'_> {
         self.exit_if(cond::EQ, i);
         self.non_null |= self.bit(v);
     }
-    /// What exception handlers around an instruction need, in the frame.
-    unsafe fn live_in_handlers(&self, i: usize) -> Set {
-        let m = &*self.ir.bodies[0].method;
-        let (mut origin, mut body) = (self.ir.origin[i], self.ir.body[i] as usize);
-        while body != 0 { (origin, body) = (self.ir.bodies[body].call, self.ir.bodies[body].caller); }
-        let pc = *m.bpc.add(origin.offset_from(m.ins) as usize);
-        let handlers = slice(m.ex, m.nex).iter().enumerate().filter(|(_, e)| pc >= e.start && pc < e.end);
-        handlers.fold(0, |s, (h, _)| s | self.live_in[self.ir.map[*m.ht.add(h) as usize]] & !self.bit(m.excreg as usize))
-    }
-
-    // ---- Analysis
-    /// Picks candidates, computes liveness, and assigns machine registers. `starts` lists instructions
-    /// without their arguments, `depth` how many loops are around each.
-    unsafe fn allocate_registers(&mut self, starts: &[usize], depth: &[u8]) {
-        let m = &*self.ir.bodies[0].method;
-        let handler_starts: Vec<usize> = (0..m.nex as usize).map(|h| self.ir.map[*m.ht.add(h) as usize]).collect();
-
-        // The most used virtual registers, counting eight times more per loop level.
-        let mut weight = vec![0u64; self.ir.fp.len()];
-        for &i in starts {
-            let w = 1 << (3 * depth[i]);
-            if let Some(d) = self.ir.def(i) { weight[d] += w; }
-            self.ir.for_each_use(i, |v| weight[v] += w);
-        }
-        self.vreg = (0..weight.len()).filter(|&v| weight[v] != 0).collect();
-        self.vreg.sort_by_key(|&v| std::cmp::Reverse(weight[v]));
-        self.vreg.truncate(MAX_CANDIDATES);
-        for (c, &v) in self.vreg.iter().enumerate() { self.candidate[v] = Some(c as u8); }
-
-        // Per instruction (reads, writes) as sets, to iterate quickly.
-        let effects: Vec<(Set, Set)> = starts.iter().map(|&i| {
-            let mut used = 0;
-            self.ir.for_each_use(i, |v| used |= self.bit(v));
-            (used, self.ir.def(i).map_or(0, |d| self.bit(d)))
-        }).collect();
-        self.written = effects.iter().fold(0, |s, e| s | e.1);
-        loop {
-            let mut changed = false;
-            for (&i, &(used, defined)) in starts.iter().zip(&effects).rev() {
-                let mut s = if self.ir.op(i).falls_through() { self.live_in[self.ir.next(i)] } else { 0 };
-                self.ir.for_each_target(i, |t| s |= self.live_in[t]);
-                self.live_out[i] = s;
-                s = s & !defined | used;
-                if m.nex != 0 { s |= self.live_in_handlers(i); }
-                changed |= s != self.live_in[i];
-                self.live_in[i] = s;
-            }
-            if !changed { break; }
-        }
-
-        // Interference: a register conflicts with those live when it is written, except the source of a move.
-        let count = self.vreg.len();
-        let mut conflicts = vec![0 as Set; count];
-        let mut same_as = vec![None; count];
-        for &entry in std::iter::once(&0).chain(&handler_starts) {
-            let s = self.live_in[entry];
-            for c in members(s) { conflicts[c] |= s; }
-        }
-        if m.nex != 0 { self.written |= self.bit(m.excreg as usize); }
-        for &i in starts {
-            let Some(c) = self.ir.def(i).and_then(|d| self.candidate[d]) else { continue };
-            let mut s = self.live_out[i];
-            if self.ir.op(i) == Op::MOV {
-                if let Some(source) = self.candidate[self.ir.ins[i].b as usize] {
-                    s &= !(1 << source);
-                    same_as[c as usize] = Some(source as usize);
-                    same_as[source as usize] = Some(c as usize);
-                }
-            }
-            conflicts[c as usize] |= s;
-            for q in members(s) { conflicts[q] |= 1 << c; }
-        }
-
-        // Color by decreasing weight, the same register on both sides of a move if possible.
-        self.color = vec![None; count];
-        for c in 0..count {
-            let fp = self.ir.fp[self.vreg[c]];
-            let same_kind = |e: usize| self.ir.fp[self.vreg[e]] == fp;
-            let taken = members(conflicts[c] & !(1 << c)).filter(|&e| same_kind(e)).filter_map(|e| self.color[e]).fold(0u32, |s, r| s | 1 << r);
-            let free = |r: &Reg| taken >> r & 1 == 0;
-            let hint = same_as[c].filter(|&e| same_kind(e)).and_then(|e| self.color[e]).filter(free);
-            self.color[c] = hint.or_else(|| if fp { (2..16).find(free) } else { GENERAL.into_iter().find(free) });
-        }
-    }
-
     // ---- Emission helpers. `i` is an index in `ir.ins`, `x` the instruction there.
     fn alu(&mut self, w: bool, op: u32, x: &Ins, commutative: bool) {
         let (mut b, mut c, v) = (x.b as usize, x.c as usize, x.a as usize);
@@ -550,14 +415,14 @@ impl Compiler<'_> {
         let frame = self.frame_offset(i);
         let callee = self.ir.frame_after(body) as i32 * 8;
         let result = (x.a != NOREG).then_some(x.a as usize);
-        let live = self.live_out[i] & !result.map_or(0, |v| self.bit(v));
+        let live = self.regs.live_out[i] & !result.map_or(0, |v| self.bit(v));
         if op != Op::INVS { let o = self.get(Q, args[0], RAX); self.null_check(args[0], o, i); }
         self.asm.rm(Q, LEA, RDX, RBX, callee);
         self.asm.rm(Q, CMP, RDX, R15, vm_offset!(limit));
         self.exit_if(cond::ABOVE, i);
         self.write_frames(body);
         // An interface call may exit half way, and then needs everything.
-        let saved = if op == Op::INVI { self.live_in[i] } else { live | self.live_in_handlers(i) };
+        let saved = if op == Op::INVI { self.regs.live_in[i] } else { live | self.regs.live_in_handlers(&self.ir, i) };
         self.spill(saved);
         for (n, &v) in args.iter().enumerate() {
             let slot = callee + n as i32 * 8;
@@ -608,7 +473,7 @@ impl Compiler<'_> {
         if frame != 0 { self.asm.ri(Q, group::SUB, RBX, frame); }
         self.reload(live);
         if let Some(v) = result {
-            if self.candidate[v].is_some() && self.live_out[i] & self.bit(v) == 0 { return; }
+            if self.regs.candidate[v].is_some() && self.regs.live_out[i] & self.bit(v) == 0 { return; }
             match self.loc(v) {
                 Some(r) if self.ir.fp[v] => self.asm.rr(Q, asm::MOVQ_TO_XMM, r, RAX),
                 _ => self.set(v, RAX),
@@ -836,13 +701,6 @@ impl Compiler<'_> {
             if result_non_null { self.non_null |= self.bit(d); } else { self.non_null &= !self.bit(d); }
         }
     }
-
-    /// Writes nothing but a register that is not read afterwards.
-    fn is_dead(&self, i: usize) -> bool {
-        let op = self.ir.op(i);
-        let pure = matches!(op, Op::MOV | Op::LDC | Op::I2L) || op.within(Op::IADDI, Op::ISUBI).is_some();
-        pure && self.candidate[self.ir.ins[i].a as usize].is_some() && self.live_out[i] & self.bit(self.ir.ins[i].a as usize) == 0
-    }
 }
 
 /// Compiles a method. Returns false, for good, if it cannot be.
@@ -857,58 +715,32 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     };
     let len = ir.ins.len();
 
-    // Block starts, loop headers and loop depth.
-    let starts: Vec<usize> = std::iter::successors(Some(0), |&i| Some(ir.next(i)).filter(|&n| n < len)).collect();
-    let (mut leader, mut header, mut depth) = (vec![false; len + 1], vec![false; len + 1], vec![0u8; len + 1]);
-    for &i in &starts {
-        ir.for_each_target(i, |t| {
-            leader[t] = true;
-            if t <= i {
-                header[t] = true;
-                for d in &mut depth[t..=i] { *d = (*d + 1).min(6); }
-            }
-        });
-    }
-    for h in 0..method.nex as usize { leader[ir.map[*method.ht.add(h) as usize]] = true; }
-
-    let regs = ir.fp.len();
-    let mut c = Compiler {
-        asm: &mut jit.asm, ir, candidate: vec![None; regs], vreg: vec![], color: vec![], live_in: vec![0; len + 1], live_out: vec![0; len + 1],
-        written: 0, non_null: 0, always_non_null: 0, fixes: vec![],
-    };
-    c.allocate_registers(&starts, &depth);
+    let shape = Shape::of(&ir);
+    let regs = Registers::allocate(&ir, &shape, &GENERAL, 2..16);
+    let mut c = Compiler { asm: &mut jit.asm, ir, regs, non_null: 0, always_non_null: 0, fixes: vec![] };
     // `this`, unless something else reuses its register.
-    if method.flags & ACC_STATIC == 0 { c.always_non_null = c.bit(0) & !c.written; }
+    if method.flags & ACC_STATIC == 0 { c.always_non_null = c.bit(0) & !c.regs.written; }
 
-    c.reload(c.live_in[0]);
+    c.reload(c.regs.live_in[0]);
     let mut labels = vec![0; len + 1];
-    for &i in &starts {
-        if leader[i] { c.non_null = 0; }
-        if header[i] { c.asm.align(16, 0x90); }
+    for &i in &shape.starts {
+        if shape.leader[i] { c.non_null = 0; }
+        if shape.header[i] { c.asm.align(16, 0x90); }
         labels[i] = c.asm.pos;
-        if header[i] {
+        if shape.header[i] {
             c.asm.ri(D, group::SUB, R14, 1);
             c.exit_if(cond::SIGN, i);
         }
-        if !c.is_dead(i) { c.emit(i); }
+        if !c.regs.is_dead(&c.ir, i) { c.emit(i); }
     }
 
     // Ways in from the interpreter: start, loop headers, and after calls.
     let mut entries = vec![0u32; method.nins as usize + 1];
     entries[0] = start as u32;
-    let mut i = 0;
-    while i < method.nins as usize {
-        let x = &*method.ins.add(i);
-        let op = crate::translate::op_of(x);
-        let next = i + 1 + if op.has_args() { x.c as usize } else { 0 };
-        let at = if op.within(Op::INVS, Op::INVI).is_some() { Some(next) } else { Some(i).filter(|&i| header[c.ir.map[i]] && c.ir.body[c.ir.map[i]] == 0) };
-        if let Some(at) = at.filter(|&at| entries[at] == 0) {
-            entries[at] = c.asm.pos as u32;
-            let to = c.ir.map[at];
-            c.reload(c.live_in[to]);
-            c.goto(to);
-        }
-        i = next;
+    for (at, to) in entry_points(&c.ir, &shape) {
+        entries[at] = c.asm.pos as u32;
+        c.reload(c.regs.live_in[to]);
+        c.goto(to);
     }
 
     // Exits, shared by all jumps leaving at the same instruction, then jump targets.
@@ -923,7 +755,7 @@ pub unsafe fn compile(m: *mut Method) -> bool {
                     let at = c.asm.pos;
                     let body = c.ir.body[i] as usize;
                     if !saved {
-                        c.spill(c.live_in[i]);
+                        c.spill(c.regs.live_in[i]);
                         c.write_frames(body);
                     }
                     if body != 0 {
@@ -941,7 +773,7 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     // Old code is never freed: frames may still return to it.
     method.jmap = Vec::leak(entries).as_mut_ptr();
     method.jcode = c.asm.address(start) as *mut u8;
-    if vm.trace > 1 { eprintln!("[jit] {}.{} {} ins -> {} bytes ({} reg)", text((*method.cls).name), text(method.name), method.nins, c.asm.pos - start, c.vreg.len()); }
+    if vm.trace > 1 { eprintln!("[jit] {}.{} {} ins -> {} bytes ({} reg)", text((*method.cls).name), text(method.name), method.nins, c.asm.pos - start, c.regs.vreg.len()); }
     true
 }
 
