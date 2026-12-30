@@ -57,7 +57,7 @@ Options: `-cp a:b.jar`, `-Xint` (no JIT), `-Xmx512m`, `-XX:ActiveProcessorCount=
 Hello World, from launch to exit: about **3 ms** for mjvm, about **45 ms** for HotSpot.
 
 <details>
-<summary>On ARM64: the JIT makes it 5 to 14 times faster</summary>
+<summary>On ARM64: the JIT makes it 5 to 35 times faster</summary>
 
 | Milliseconds, GitHub's ARM runner | Interpreter | JIT | HotSpot |
 |---|---|---|---|
@@ -72,7 +72,7 @@ Hello World, from launch to exit: about **3 ms** for mjvm, about **45 ms** for H
 | matrices | 416 | 61 | 36 |
 | fib(38) | 1750 | 187 | 100 |
 | lcg % | 692 | 81 | 39 |
-| streams | 696 | 50 | 10 |
+| streams | 382 | 11 | 10 |
 
 One run each, in the CI.
 
@@ -85,7 +85,7 @@ One run each, in the CI.
 |---|---|---|
 | lambdas | 1169 | 58 |
 | fib(38) | 4137 | 336 |
-| streams | 1044 | 91 |
+| streams | 357 | 18 |
 | nbody | 1121 | 98 |
 | lcg % | 723 | 80 |
 | mandelbrot | 751 | 87 |
