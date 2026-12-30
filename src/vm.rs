@@ -176,6 +176,8 @@ pub struct Class {
     pub name: *const c_char,
     pub sup: *mut Class,
     pub supers: [*mut Class; 8],
+    /// Class or interface that objects of this class were last converted to, successfully: compiled code looks here.
+    pub seen: *mut Class,
     pub depth: c_int,
     pub flags: u16,
     pub state: u8,
@@ -270,6 +272,8 @@ pub unsafe fn frame_prev(r: *mut Val) -> *mut Val { *(r.sub(1) as *mut *mut Val)
 pub struct Run {
     pub cur: *mut u8,
     pub end: *mut u8,
+    /// Cells up to here are free too, but not zeroed yet.
+    pub free: *mut u8,
     pub bend: *mut u8,
 }
 pub const NSC: usize = 64;
@@ -329,7 +333,7 @@ impl VM {
     const EMPTY: VM = VM {
         limit: null_mut(), r: null_mut(), pc: null_mut(), ret: Val::ZERO, sp: null_mut(), jsp: null_mut(),
         depth: 0, budget: 0, epoch: 0,
-        run: [Run { cur: null_mut(), end: null_mut(), bend: null_mut() }; NSC],
+        run: [Run { cur: null_mut(), end: null_mut(), free: null_mut(), bend: null_mut() }; NSC],
         exc: null_mut(), outer: null_mut(), cur: null_mut(), me: 0, multi: false, resched: 0, checks: 0,
         held: 0, guard: None, allocated: 0, recent: [Recent { k: null_mut(), im: null_mut(), m: null_mut() }; RECENT], buffer: Vec::new(), jit: 0, trace: 0,
         object: null_mut(), string: null_mut(), chars: null_mut(), class_c: null_mut(), thread: null_mut(), throwable: null_mut(),

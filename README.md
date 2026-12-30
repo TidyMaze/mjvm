@@ -22,7 +22,7 @@ Hello!
 ```
 
 - ⚡ **Fast.** Three JITs, x86-64, ARM64 and WebAssembly, with inlining and polymorphic inline caches. The native ones do not even create small objects that never leave a method. Beats HotSpot on some benchmarks, loses on others. All numbers are below.
-- 🪶 **Tiny.** One 1.29 MB binary holds the VM, the JIT, the GC and the Java library.
+- 🪶 **Tiny.** One 1.31 MB binary holds the VM, the JIT, the GC and the Java library.
 - 🆕 **Modern Java.** Records, sealed types, pattern matching, lambdas, streams, `CompletableFuture`.
 - 🧵 **All your cores.** Java threads are light, and spread over every core: 50,000 Cats Effect fibers finish in 0.36 s on two cores, 0.62 s on HotSpot.
 - 📦 **Real libraries.** Jackson, jsoup, picocli, ANTLR and more run unmodified, straight from Maven Central. So do Scala programs, and Clojure with its compiler.
@@ -168,6 +168,7 @@ make site        # demo page, in out/site
 
 - [x] x86-64 JIT with inlining
 - [x] Escape analysis
+- [x] Streams that never box numbers
 - [x] ARM64 JIT
 - [x] WebAssembly JIT
 - [x] `BigInteger`, `BigDecimal`, regex, files, HTTP server

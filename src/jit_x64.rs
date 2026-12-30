@@ -11,7 +11,7 @@ use crate::heap::sizeclass;
 use crate::interp::VOLATILE;
 use crate::ir::{table_targets, Ir};
 use crate::op::Op;
-use crate::regalloc::{entry_points, members, Registers, Set, Shape};
+use crate::regalloc::{entry_points, members, Registers, Set, Shape, Saved};
 use crate::runtime::{cache_miss, call_native, run_slow};
 use crate::scalar::build_objects;
 use crate::thread::{HEADER_FLAGS, OWNER};
@@ -52,6 +52,8 @@ struct Compiler<'a> {
     non_null: Set,
     always_non_null: Set,
     fixes: Vec<Fix>,
+    shape: Shape,
+    saved: Saved,
 }
 
 /// Memory access of one element type.
@@ -112,7 +114,7 @@ impl Compiler<'_> {
     }
     /// Writes registers to their home in the frame.
     fn spill(&mut self, s: Set) {
-        for c in members(s & self.regs.written) {
+        for c in members(s & self.regs.written & !self.saved.clean) {
             let (Some(r), v) = (self.regs.color[c], self.regs.vreg[c]) else { continue };
             if self.ir.fp[v] { self.asm.rm(D, DOUBLE | FSTORE, r, RBX, self.home(v)); } else { self.asm.store(r, RBX, self.home(v)); }
         }
@@ -131,14 +133,15 @@ impl Compiler<'_> {
     fn exit_if_saved(&mut self, c: u8, i: usize) { let j = self.asm.jcc(c); self.fixes.push(Fix::Jump(j, i, Target::SavedExit)); }
 
     fn frame_offset(&self, i: usize) -> i32 { self.ir.bodies[self.ir.body[i] as usize].base as i32 * 8 }
-    /// Writes the headers of frames that only exist because of inlining. Clobbers rcx.
-    fn write_frames(&mut self, body: usize) {
+    /// Writes the headers of frames that only exist because of inlining. `for_good`: on every path to what follows. Clobbers rcx.
+    fn write_frames(&mut self, body: usize, for_good: bool) {
         if body == 0 { return; }
         let b = &self.ir.bodies[body];
         let (caller, call, method, offset) = (b.caller, b.call as u64, b.method as u64, b.base as i32 * 8);
         let caller_offset = self.ir.bodies[caller].base as i32 * 8;
-        self.write_frames(caller);
-        self.asm.store_imm(RBX, caller_offset - 16, call);
+        self.write_frames(caller, for_good);
+        if self.saved.needs_call(caller, call, for_good) { self.asm.store_imm(RBX, caller_offset - 16, call); }
+        if !self.saved.needs_header(body, for_good) { return; }
         self.asm.store_imm(RBX, offset - 24, method);
         self.asm.rm(Q, LEA, RCX, RBX, caller_offset);
         self.asm.store(RCX, RBX, offset - 8);
@@ -146,10 +149,11 @@ impl Compiler<'_> {
     /// Runs an instruction in the runtime.
     fn slow(&mut self, i: usize) {
         self.spill(self.regs.live_in[i]);
-        self.write_frames(self.ir.body[i] as usize);
+        self.write_frames(self.ir.body[i] as usize, false);
         self.asm.rm(Q, LEA, RDI, RBX, self.frame_offset(i));
         self.asm.mov_imm(RSI, self.ir.origin[i] as u64);
         call_runtime(self.asm, run_slow as *const () as u64);
+        self.saved.at_call(self.ir.body[i] as usize, 0); // the runtime wrote it
         self.exit_if_saved(cond::NE, i);
         self.reload(self.regs.live_out[i]);
     }
@@ -305,9 +309,13 @@ impl Compiler<'_> {
         self.asm.load(RCX, RCX, offset_of!(Class, elem) as i32);
         self.asm.rm(Q, CMP, RCX, v, offset_of!(Obj, cls) as i32);
         let exact = self.asm.jcc_short(cond::EQ);
+        self.asm.load(RDX, v, offset_of!(Obj, cls) as i32);
+        self.asm.rm(Q, CMP, RCX, RDX, offset_of!(Class, seen) as i32);
+        let seen = self.asm.jcc_short(cond::EQ);
         let any = i32::try_from(vm.object as i64).ok().map(|object| { self.asm.ri(Q, group::CMP, RCX, object); self.asm.jcc_short(cond::EQ) });
         let slow = self.asm.jmp();
-        for j in [Some(null), Some(exact), any].into_iter().flatten() { self.asm.land_short(j); }
+        for j in [Some(null), Some(exact), Some(seen), any].into_iter().flatten() { self.asm.land_short(j); }
+        let array = self.get(Q, x.b as usize, RDX); // that register was used meanwhile
         self.load(D, RCX, x.c as usize);
         self.asm.rx(Q, STORE, v, array, RCX, 3, DATA as i8);
         let done = self.asm.jmp();
@@ -391,12 +399,15 @@ impl Compiler<'_> {
         if let Some(offset) = Self::supers_offset(x.ptr()) {
             self.asm.rm(Q, CMP, RAX, RCX, offset);
             fine.push(self.asm.jcc(cond::EQ));
+        } else {
+            self.asm.rm(Q, CMP, RAX, RCX, offset_of!(Class, seen) as i32);
+            fine.push(self.asm.jcc(cond::EQ));
         }
         self.slow(i);
         for j in fine { self.asm.land(j); }
     }
     unsafe fn instance_of(&mut self, x: &Ins, i: usize) {
-        let Some(offset) = Self::supers_offset(x.ptr()) else { return self.slow(i) };
+        let Some(offset) = Self::supers_offset(x.ptr()) else { return self.instance_of_interface(x, i) };
         let o = self.get(Q, x.b as usize, RDX);
         self.asm.rr(Q, TEST, o, o);
         let null = self.asm.jcc_short(cond::EQ);
@@ -409,6 +420,26 @@ impl Compiler<'_> {
         self.asm.rr(D, XOR, RAX, RAX);
         self.asm.land_short(end);
         self.set(x.a as usize, RAX);
+    }
+    /// Same for an interface or an array class: only a recent "yes" is quick.
+    unsafe fn instance_of_interface(&mut self, x: &Ins, i: usize) {
+        let o = self.get(Q, x.b as usize, RDX);
+        self.asm.rr(Q, TEST, o, o);
+        let null = self.asm.jcc(cond::EQ);
+        self.asm.load(RCX, o, offset_of!(Obj, cls) as i32);
+        self.asm.mov_imm(RAX, x.u);
+        self.asm.rm(Q, CMP, RAX, RCX, offset_of!(Class, seen) as i32);
+        let seen = self.asm.jcc(cond::EQ);
+        self.slow(i);
+        let end = self.asm.jmp();
+        self.asm.land(null);
+        self.asm.rr(D, XOR, RAX, RAX);
+        let no = self.asm.jmp_short();
+        self.asm.land(seen);
+        self.asm.mov_imm(RAX, 1);
+        self.asm.land_short(no);
+        self.set(x.a as usize, RAX);
+        self.asm.land(end);
     }
     /// r = 1 if the condition holds, else 0.
     fn set_condition(&mut self, c: u8, r: Reg) {
@@ -462,10 +493,11 @@ impl Compiler<'_> {
         self.asm.rm(Q, LEA, RDX, RBX, callee);
         self.asm.rm(Q, CMP, RDX, R15, vm_offset!(limit));
         self.exit_if(cond::ABOVE, i);
-        self.write_frames(body);
+        self.write_frames(body, true);
         // An interface call may exit half way, and then needs everything.
         let saved = if op == Op::INVI { self.regs.live_in[i] } else { live | self.regs.live_in_handlers(&self.ir, i) };
         self.spill(saved);
+        self.saved.clean |= saved;
         for (n, &v) in args.iter().enumerate() {
             let slot = callee + n as i32 * 8;
             match self.loc(v) {
@@ -502,6 +534,7 @@ impl Compiler<'_> {
             }
             _ => self.asm.mov_imm(RAX, x.u),
         }
+        self.saved.at_call(body, self.ir.origin[i] as u64);
         // Frame headers, then the call.
         self.asm.store_imm(RBX, frame - 16, self.ir.origin[i] as u64);
         if frame != 0 {
@@ -514,7 +547,7 @@ impl Compiler<'_> {
         self.asm.ri(Q, group::ADD, RBX, callee);
         self.asm.rm(D, BRANCH, 2, RAX, offset_of!(Method, jcode) as i32);
         if frame != 0 { self.asm.ri(Q, group::SUB, RBX, frame); }
-        self.reload(live);
+        self.reload(live & !self.regs.idle_after(&self.ir, &self.shape, i));
         if let Some(v) = result {
             if self.regs.candidate[v].is_some() && self.regs.live_out[i] & self.bit(v) == 0 { return; }
             match self.loc(v) {
@@ -711,6 +744,16 @@ impl Compiler<'_> {
             Op::CAST => self.check_cast(x, i),
             Op::INST => self.instance_of(x, i),
             Op::GCHK => { let r = self.get(Q, a, RAX); self.null_check(a, r, i); }
+            Op::GETCLS => {
+                let o = self.get(Q, b, RDX);
+                self.null_check(b, o, i);
+                self.asm.load(RAX, o, offset_of!(Obj, cls) as i32);
+                self.asm.load(RAX, RAX, offset_of!(Class, mirror) as i32);
+                self.asm.rr(Q, TEST, RAX, RAX);
+                self.exit_if(cond::EQ, i); // the first time: the interpreter creates it
+                self.set(a, RAX);
+                result_non_null = true;
+            }
             Op::GUARD => {
                 let o = self.get(Q, a, RDX);
                 self.null_check(a, o, i);
@@ -745,6 +788,7 @@ impl Compiler<'_> {
             _ => { let j = self.asm.jmp(); self.fixes.push(Fix::Jump(j, i, Target::Exit)); }
         }
         if let Some(d) = self.ir.def(i) {
+            self.saved.clean &= !self.bit(d);
             if result_non_null { self.non_null |= self.bit(d); } else { self.non_null &= !self.bit(d); }
         }
     }
@@ -764,17 +808,19 @@ pub unsafe fn compile(m: *mut Method) -> bool {
 
     let shape = Shape::of(&ir);
     let regs = Registers::allocate(&ir, &shape, &GENERAL, 2..16);
-    let mut c = Compiler { asm: &mut jit.asm, ir, regs, non_null: 0, always_non_null: 0, fixes: vec![] };
+    let saved = Saved::new(&ir);
+    let mut c = Compiler { asm: &mut jit.asm, ir, regs, non_null: 0, always_non_null: 0, fixes: vec![], shape, saved };
     // `this`, unless something else reuses its register.
     if method.flags & ACC_STATIC == 0 { c.always_non_null = c.bit(0) & !c.regs.written; }
 
     c.reload(c.regs.live_in[0]);
     let mut labels = vec![0; len + 1];
-    for &i in &shape.starts {
-        if shape.leader[i] { c.non_null = 0; }
-        if shape.header[i] { c.asm.align(32, 0x90); }
+    for i in c.shape.starts.clone() {
+        if c.shape.leader[i] { c.non_null = 0; c.saved.forget(); }
+        c.saved.before[i] = c.saved.clean;
+        if c.shape.header[i] { c.asm.align(32, 0x90); }
         labels[i] = c.asm.pos;
-        if shape.header[i] {
+        if c.shape.header[i] {
             c.asm.ri(D, group::SUB, R14, 1);
             c.exit_if(cond::SIGN, i);
         }
@@ -784,7 +830,7 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     // Ways in from the interpreter: start, loop headers, and after calls.
     let mut entries = vec![0u32; method.nins as usize + 1];
     entries[0] = start as u32;
-    for (at, to) in entry_points(&c.ir, &shape) {
+    for (at, to) in entry_points(&c.ir, &c.shape) {
         entries[at] = c.asm.pos as u32;
         c.reload(c.regs.live_in[to]);
         c.goto(to);
@@ -801,9 +847,11 @@ pub unsafe fn compile(m: *mut Method) -> bool {
                 let at = *exits[i][saved as usize].get_or_insert_with(|| {
                     let at = c.asm.pos;
                     let body = c.ir.body[i] as usize;
+                    c.saved.forget();
                     if !saved {
+                        c.saved.clean = c.saved.before[i];
                         c.spill(c.regs.live_in[i]);
-                        c.write_frames(body);
+                        c.write_frames(body, false);
                     }
                     if let Some((plan, _)) = c.ir.plans.get(&i) {
                         c.asm.rr(Q, STORE, RBX, RDI);

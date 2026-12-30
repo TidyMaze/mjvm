@@ -33,7 +33,7 @@ ops! {
     GETF_F b"du-", GETF_D b"du-", GETF_A b"du-", PUTF_B b"uu-", PUTF_C b"uu-", PUTF_S b"uu-", PUTF_I b"uu-", PUTF_J b"uu-", PUTF_F b"uu-", PUTF_D b"uu-",
     PUTF_A b"uu-", GETS b"d--", PUTS b"u--", NEW b"d--", NEWARR b"du-", CAST b"u--", INST b"du-", INVS b"d--", INVSP b"d--", INVV b"d--", INVI b"d--",
     MKLAM b"d--", CONCAT b"d--", MULTI b"d--", TYPESW b"duu", RET b"---", RETV b"u--", THROW b"u--", MONIN b"u--", MONOUT b"u--", SYNCIN b"---", SYNCOUT b"---",
-    CLDONE b"---", THEND b"---", GCHK b"u--", GUARD b"u--", GUARDV b"u--", RGETF b"du-", RPUTF b"uu-", RGETS b"d--", RPUTS b"u--", RNEW b"d--", RNEWARR b"du-",
+    CLDONE b"---", THEND b"---", GCHK b"u--", GUARD b"u--", GUARDV b"u--", GETCLS b"du-", RGETF b"du-", RPUTF b"uu-", RGETS b"d--", RPUTS b"u--", RNEW b"d--", RNEWARR b"du-",
     RCAST b"u--", RINST b"du-", RINV b"d--", INVSC b"d--", RINDY b"d--", RMULTI b"d--", RCLS b"d--",
 }
 

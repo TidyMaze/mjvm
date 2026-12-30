@@ -12,11 +12,17 @@ const BLOCK: usize = 65536;
 const MAX_SMALL: usize = 32768;
 /// Least amount allocated between two collections.
 const MIN_GC: u64 = 24 << 20;
+/// The same when almost nothing survives: collections are then nearly free, and memory used again
+/// soon is still in the cache.
+const MIN_GC_SMALL: u64 = 8 << 20;
+const SMALL: u64 = 1 << 20;
 /// Bytes given to threads since the last collection, and how many before the next one.
 static ALLOCATED: AtomicU64 = AtomicU64::new(0);
 static LIMIT: AtomicU64 = AtomicU64::new(MIN_GC);
 static COLLECTIONS: AtomicU32 = AtomicU32::new(0);
 pub fn is_due() -> bool { ALLOCATED.load(Relaxed) > LIMIT.load(Relaxed) }
+/// How much a carrier zeroes at once.
+const CHUNK: usize = 8192;
 /// Counts bytes given to a thread. Carriers add up a few before they touch the shared counter.
 unsafe fn count(bytes: u64) {
     let v = &mut *context();
@@ -123,8 +129,8 @@ pub fn urgent(f: impl Fn() -> *mut Obj) -> *mut Obj {
 impl Heap {
     unsafe fn block_ptr(&self, i: usize) -> *mut u8 { self.base.add(i * BLOCK) }
 
-    /// Finds `n` contiguous free blocks and zeroes them.
-    unsafe fn take_blocks(&mut self, n: usize) -> Option<usize> {
+    /// Finds `n` contiguous free blocks, and zeroes them if asked.
+    unsafe fn take_blocks(&mut self, n: usize, zero: bool) -> Option<usize> {
         for from in [self.rover, 0] {
             let mut run = 0;
             for i in from..self.blocks.len() - if URGENT.load(Relaxed) { 0 } else { RESERVE } {
@@ -132,7 +138,7 @@ impl Heap {
                 if run < n { continue; }
                 let start = i + 1 - n;
                 self.rover = i + 1;
-                if start < self.high { write_bytes(self.block_ptr(start), 0, ((i + 1).min(self.high) - start) * BLOCK); }
+                if zero && start < self.high { write_bytes(self.block_ptr(start), 0, ((i + 1).min(self.high) - start) * BLOCK); }
                 self.high = self.high.max(i + 1);
                 return Some(start);
             }
@@ -152,17 +158,24 @@ impl Heap {
         let size = self.sizes[c] as usize;
         let cells = BLOCK / size * size;
         loop {
+            if r.end < r.free {
+                // Zeroed just before use, while it is still in the cache.
+                let len = (CHUNK / size).max(1) * size;
+                r.cur = r.end;
+                r.end = r.cur.add(len).min(r.free);
+                let len = r.end.offset_from(r.cur) as usize;
+                write_bytes(r.cur, 0, len);
+                count(len as u64);
+                return true;
+            }
             let mut p = r.end;
             while p < r.bend && is_live(p as *mut Obj) { p = p.add(size); }
             if p < r.bend {
                 let mut q = p;
                 while q < r.bend && !is_live(q as *mut Obj) { q = q.add(size); }
-                let len = q.offset_from(p) as usize;
-                write_bytes(p, 0, len);
-                r.cur = p;
-                r.end = q;
-                count(len as u64);
-                return true;
+                r.end = p;
+                r.free = q;
+                continue;
             }
             let _blocks = blocks_lock();
             let i = self.unswept(c, self.sweep[c]);
@@ -171,16 +184,16 @@ impl Heap {
                 self.blocks[i].swept = true;
                 r.cur = self.block_ptr(i);
                 r.end = r.cur;
+                r.free = r.cur;
                 r.bend = r.cur.add(cells);
                 continue;
             }
-            let Some(b) = self.take_blocks(1) else { return false };
+            let Some(b) = self.take_blocks(1, false) else { return false };
             self.blocks[b] = Block { size: size as u32, live: 0, kind: Kind::Small, class: c as u8, swept: true };
             r.cur = self.block_ptr(b);
-            r.end = r.cur.add(cells);
-            r.bend = r.end;
-            count(BLOCK as u64);
-            return true;
+            r.end = r.cur;
+            r.free = r.cur.add(cells);
+            r.bend = r.free;
         }
     }
 
@@ -228,8 +241,11 @@ impl Heap {
             // What carriers had not reached in the blocks they were sweeping, then the other blocks.
             for v in carriers() {
                 let r = &mut (*v).run[c];
-                clear(r.end, r.bend);
-                *r = Run { cur: null_mut(), end: null_mut(), bend: null_mut() };
+                // Not zeroed yet: whatever is there can look like an object.
+                let mut p = r.end;
+                while p < r.free { (*(p as *mut Obj)).cls = null_mut(); p = p.add(size); }
+                clear(p, r.bend);
+                *r = Run { cur: null_mut(), end: null_mut(), free: null_mut(), bend: null_mut() };
             }
             let mut i = self.unswept(c, self.sweep[c]);
             while i < self.high {
@@ -285,7 +301,7 @@ impl Heap {
         self.rover = 0;
         ALLOCATED.store(0, Relaxed);
         // Tracing costs as much as what is alive: collect less often when there is a lot.
-        LIMIT.store((self.live_bytes * 3).max(MIN_GC), Relaxed);
+        LIMIT.store(if self.live_bytes < SMALL { MIN_GC_SMALL } else { (self.live_bytes * 3).max(MIN_GC) }, Relaxed);
         if vm.trace != 0 { eprintln!("[gc {}] live {} KB", collections(), self.live_bytes >> 10); }
     }
 }
@@ -304,7 +320,7 @@ pub unsafe fn alloc(k: *mut Class, size: u32) -> *mut Obj {
     } else {
         let n = (size as usize).div_ceil(BLOCK);
         let _blocks = blocks_lock();
-        let Some(b) = h.take_blocks(n) else { return null_mut() };
+        let Some(b) = h.take_blocks(n, true) else { return null_mut() };
         h.blocks[b..b + n].fill(Block { kind: Kind::Tail, ..FREE });
         h.blocks[b] = Block { size: n as u32, live: 0, kind: Kind::Large, class: 0, swept: true };
         o = h.block_ptr(b) as *mut Obj;

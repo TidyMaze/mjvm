@@ -197,6 +197,14 @@ impl Ir {
     /// Expands a call, if worthwhile. Interface calls get up to three bodies, each behind a check of the class.
     unsafe fn inline(&mut self, x: &Ins, origin: *mut Ins, caller: usize) -> bool {
         let op = op_of(x);
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(op, Op::INVV | Op::INVSP) && (*x.ptr::<Method>()).cls == vm.object && bytes((*x.ptr::<Method>()).name) == b"getClass" {
+            let base = self.bodies[caller].regs as u16;
+            let op = if x.a == NOREG { Op::GCHK } else { Op::GETCLS };
+            let object = args_after(origin)[0] + base;
+            self.push(if x.a == NOREG { Ins { op: op as u16, a: object, b: 0, c: 0, u: 0 } } else { Ins { op: op as u16, a: x.a, b: object, c: 0, u: 0 } }, origin, caller);
+            return true;
+        }
         let Some(first) = self.candidate(x, caller, 0) else { return false };
         let base = self.bodies[caller].regs as u16;
         let args = args_after(origin);

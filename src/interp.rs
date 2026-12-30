@@ -49,6 +49,13 @@ unsafe fn type_switch(o: *mut Obj, from: i32, labels: *const Val) -> i32 {
     count
 }
 
+/// `is_a`, which compiled code will answer by itself the next time.
+unsafe fn is_a_seen(k: *mut Class, t: *mut Class) -> bool {
+    let yes = is_a(k, t);
+    if yes { (&raw mut (*k).seen).write_volatile(t); }
+    yes
+}
+
 /// Nested arrays for `new T[a][b]...`; null when the heap is full.
 unsafe fn new_multi(k: *mut Class, lengths: &[i32]) -> *mut Obj {
     let a = newarr(k, lengths[0]);
@@ -90,14 +97,14 @@ pub unsafe fn slowop(r: *mut Val, pc: *mut Ins) -> c_int {
         }
         Op::CAST => {
             let o = (*a).a;
-            if !o.is_null() && !is_a((*o).cls, i.ptr()) {
+            if !o.is_null() && !is_a_seen((*o).cls, i.ptr()) {
                 return fail("java/lang/ClassCastException", Some(&format!("class {} cannot be cast to class {}", dotted_name((*o).cls), dotted_name(i.ptr()))));
             }
         }
-        Op::INST => *a = Val::bool(!(*b).a.is_null() && is_a((*(*b).a).cls, i.ptr())),
+        Op::INST => *a = Val::bool(!(*b).a.is_null() && is_a_seen((*(*b).a).cls, i.ptr())),
         Op::AST_A => {
             let (v, array) = ((*a).a, (*b).a);
-            if !v.is_null() && !is_a((*v).cls, (*(*array).cls).elem) { return fail("java/lang/ArrayStoreException", Some(&dotted_name((*v).cls))); }
+            if !v.is_null() && !is_a_seen((*v).cls, (*(*array).cls).elem) { return fail("java/lang/ArrayStoreException", Some(&dotted_name((*v).cls))); }
             publish();
             *Obj::data::<*mut Obj>(array).add((*c).i as usize) = v;
         }
@@ -693,7 +700,7 @@ pub unsafe fn run(slice_ms: i32) -> i32 {
                     (*pc).c = b'A' as u16;
                     resolve!(Op::LDC, o as u64)
                 }
-                Op::GCHK | Op::GUARD | Op::GUARDV => unreachable!("only in compiled code"),
+                Op::GCHK | Op::GUARD | Op::GUARDV | Op::GETCLS => unreachable!("only in compiled code"),
             }
         };
     }

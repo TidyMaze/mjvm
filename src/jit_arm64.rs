@@ -11,7 +11,7 @@ use crate::heap::sizeclass;
 use crate::interp::VOLATILE;
 use crate::ir::{table_targets, Ir};
 use crate::op::Op;
-use crate::regalloc::{entry_points, members, Registers, Set, Shape};
+use crate::regalloc::{entry_points, members, Registers, Set, Shape, Saved};
 use crate::runtime::{cache_miss, call_native, run_slow};
 use crate::scalar::build_objects;
 use crate::thread::HEADER_FLAGS;
@@ -55,6 +55,8 @@ struct Compiler<'a> {
     non_null: Set,
     always_non_null: Set,
     fixes: Vec<Fix>,
+    shape: Shape,
+    saved: Saved,
 }
 
 /// How to load and store one element type.
@@ -109,7 +111,7 @@ impl Compiler<'_> {
     }
     /// Writes registers to their home in the frame.
     fn spill(&mut self, s: Set) {
-        for c in members(s & self.regs.written) {
+        for c in members(s & self.regs.written & !self.saved.clean) {
             let (Some(r), v) = (self.regs.color[c], self.regs.vreg[c]) else { continue };
             self.asm.mem(if self.ir.fp[v] { STR_D } else { asm::STR }, r, FRAME, self.home(v));
         }
@@ -143,14 +145,15 @@ impl Compiler<'_> {
     }
 
     fn frame_offset(&self, i: usize) -> i32 { self.ir.bodies[self.ir.body[i] as usize].base as i32 * 8 }
-    /// Writes the headers of frames that only exist because of inlining. Clobbers x1 and x17.
-    fn write_frames(&mut self, body: usize) {
+    /// Writes the headers of frames that only exist because of inlining. `for_good`: on every path to what follows. Clobbers x1 and x17.
+    fn write_frames(&mut self, body: usize, for_good: bool) {
         if body == 0 { return; }
         let b = &self.ir.bodies[body];
         let (caller, call, method, offset) = (b.caller, b.call as u64, b.method as u64, b.base as i32 * 8);
         let caller_offset = self.ir.bodies[caller].base as i32 * 8;
-        self.write_frames(caller);
-        self.store_imm(FRAME, caller_offset - 16, call);
+        self.write_frames(caller, for_good);
+        if self.saved.needs_call(caller, call, for_good) { self.store_imm(FRAME, caller_offset - 16, call); }
+        if !self.saved.needs_header(body, for_good) { return; }
         self.store_imm(FRAME, offset - 24, method);
         self.asm.add_imm(X, 1, FRAME, caller_offset as i64);
         self.asm.store(1, FRAME, offset - 8);
@@ -158,8 +161,9 @@ impl Compiler<'_> {
     /// Runs an instruction in the runtime.
     fn slow(&mut self, i: usize) {
         self.spill(self.regs.live_in[i]);
-        self.write_frames(self.ir.body[i] as usize);
+        self.write_frames(self.ir.body[i] as usize, false);
         self.call_runtime(run_slow as *const (), i);
+        self.saved.at_call(self.ir.body[i] as usize, 0); // the runtime wrote it
         self.reload(self.regs.live_out[i]);
     }
     /// Exits if v, held in r, is null.
@@ -294,12 +298,15 @@ impl Compiler<'_> {
         self.asm.load(16, v, offset_of!(Obj, cls) as i32);
         self.asm.cmp(X, 1, 16);
         let exact = self.asm.b_if(cond::EQ);
+        self.asm.load(16, 16, offset_of!(Class, seen) as i32);
+        self.asm.cmp(X, 1, 16);
+        let seen = self.asm.b_if(cond::EQ);
         self.asm.mov_imm(16, vm.object as u64);
         self.asm.cmp(X, 1, 16);
         let any = self.asm.b_if(cond::EQ);
         self.slow(i);
         let done = self.asm.b();
-        for j in [null, exact, any] { self.asm.land(j); }
+        for j in [null, exact, seen, any] { self.asm.land(j); }
         let index = self.get(W, x.c as usize, 1);
         self.asm.add_index(16, array, index, 3);
         self.asm.add_imm(X, 16, 16, DATA as i64);
@@ -369,16 +376,14 @@ impl Compiler<'_> {
         self.asm.mov_imm(0, x.u);
         self.asm.cmp(X, 1, 0);
         fine.push(self.asm.b_if(cond::EQ));
-        if let Some(offset) = Self::supers_offset(x.ptr()) {
-            self.asm.load(1, 1, offset);
-            self.asm.cmp(X, 0, 1);
-            fine.push(self.asm.b_if(cond::EQ));
-        }
+        self.asm.load(1, 1, Self::supers_offset(x.ptr()).unwrap_or(offset_of!(Class, seen) as i32));
+        self.asm.cmp(X, 0, 1);
+        fine.push(self.asm.b_if(cond::EQ));
         self.slow(i);
         for j in fine { self.asm.land(j); }
     }
     unsafe fn instance_of(&mut self, x: &Ins, i: usize) {
-        let Some(offset) = Self::supers_offset(x.ptr()) else { return self.slow(i) };
+        let Some(offset) = Self::supers_offset(x.ptr()) else { return self.instance_of_interface(x, i) };
         let o = self.get(X, x.b as usize, 2);
         self.asm.mov(X, 0, o); // null gives 0
         let null = self.asm.b_zero(X, o);
@@ -389,6 +394,24 @@ impl Compiler<'_> {
         self.asm.cset(0, cond::EQ);
         self.asm.land(null);
         self.set(x.a as usize, 0);
+    }
+    /// Same for an interface or an array class: only a recent "yes" is quick.
+    unsafe fn instance_of_interface(&mut self, x: &Ins, i: usize) {
+        let o = self.get(X, x.b as usize, 2);
+        self.asm.mov(X, 0, o); // null gives 0
+        let null = self.asm.b_zero(X, o);
+        self.asm.load(1, o, offset_of!(Obj, cls) as i32);
+        self.asm.load(1, 1, offset_of!(Class, seen) as i32);
+        self.asm.mov_imm(16, x.u);
+        self.asm.cmp(X, 1, 16);
+        self.asm.cset(0, cond::EQ);
+        let seen = self.asm.b_if(cond::EQ);
+        self.slow(i);
+        let end = self.asm.b();
+        self.asm.land(null);
+        self.asm.land(seen);
+        self.set(x.a as usize, 0);
+        self.asm.land(end);
     }
 
     /// Table of addresses, right after the jump that reads it.
@@ -439,10 +462,11 @@ impl Compiler<'_> {
         self.asm.load(16, VMR, vm_offset!(limit));
         self.asm.cmp(X, 2, 16);
         self.exit_if(cond::ABOVE, i);
-        self.write_frames(body);
+        self.write_frames(body, true);
         // An interface call may exit half way, and then needs everything.
         let saved = if op == Op::INVI { self.regs.live_in[i] } else { live | self.regs.live_in_handlers(&self.ir, i) };
         self.spill(saved);
+        self.saved.clean |= saved;
         for (n, &v) in args.iter().enumerate() {
             let slot = callee + n as i32 * 8;
             match self.loc(v) {
@@ -480,6 +504,7 @@ impl Compiler<'_> {
             }
             _ => self.asm.mov_imm(0, x.u),
         }
+        self.saved.at_call(body, self.ir.origin[i] as u64);
         // Frame headers, then the call.
         self.store_imm(FRAME, frame - 16, self.ir.origin[i] as u64);
         self.asm.add_imm(X, 1, FRAME, frame as i64);
@@ -489,7 +514,7 @@ impl Compiler<'_> {
         self.asm.load(16, 0, offset_of!(Method, jcode) as i32);
         self.asm.blr(16);
         if frame != 0 { self.asm.add_imm(X, FRAME, FRAME, -(frame as i64)); }
-        self.reload(live);
+        self.reload(live & !self.regs.idle_after(&self.ir, &self.shape, i));
         if let Some(v) = result {
             if self.regs.candidate[v].is_some() && self.regs.live_out[i] & self.bit(v) == 0 { return; }
             match self.loc(v) {
@@ -683,6 +708,16 @@ impl Compiler<'_> {
             Op::CAST => self.check_cast(x, i),
             Op::INST => self.instance_of(x, i),
             Op::GCHK => { let r = self.get(X, a, 0); self.null_check(a, r, i); }
+            Op::GETCLS => {
+                let o = self.get(X, b, 2);
+                self.null_check(b, o, i);
+                self.asm.load(0, o, offset_of!(Obj, cls) as i32);
+                self.asm.load(0, 0, offset_of!(Class, mirror) as i32);
+                let j = self.asm.b_zero(X, 0); // the first time: the interpreter creates it
+                self.exit(j, i);
+                self.set(a, 0);
+                result_non_null = true;
+            }
             Op::GUARD | Op::GUARDV => {
                 let o = self.get(X, a, 2);
                 self.null_check(a, o, i);
@@ -714,6 +749,7 @@ impl Compiler<'_> {
             _ => { let j = self.asm.b(); self.exit(j, i); }
         }
         if let Some(d) = self.ir.def(i) {
+            self.saved.clean &= !self.bit(d);
             if result_non_null { self.non_null |= self.bit(d); } else { self.non_null &= !self.bit(d); }
         }
     }
@@ -733,17 +769,19 @@ pub unsafe fn compile(m: *mut Method) -> bool {
     let shape = Shape::of(&ir);
     let regs = Registers::allocate(&ir, &shape, &GENERAL, 2..32);
     let _writable = Writable::new();
-    let mut c = Compiler { asm: &mut jit.asm, ir, regs, non_null: 0, always_non_null: 0, fixes: vec![] };
+    let saved = Saved::new(&ir);
+    let mut c = Compiler { asm: &mut jit.asm, ir, regs, non_null: 0, always_non_null: 0, fixes: vec![], shape, saved };
     // `this`, unless something else reuses its register.
     if method.flags & ACC_STATIC == 0 { c.always_non_null = c.bit(0) & !c.regs.written; }
 
     c.asm.push_lr();
     c.reload(c.regs.live_in[0]);
     let mut labels = vec![0; len + 1];
-    for &i in &shape.starts {
-        if shape.leader[i] { c.non_null = 0; }
+    for i in c.shape.starts.clone() {
+        if c.shape.leader[i] { c.non_null = 0; c.saved.forget(); }
+        c.saved.before[i] = c.saved.clean;
         labels[i] = c.asm.pos;
-        if shape.header[i] {
+        if c.shape.header[i] {
             c.asm.subs_imm(W, TICKS, 1);
             c.exit_if(cond::NEGATIVE, i);
         }
@@ -752,7 +790,7 @@ pub unsafe fn compile(m: *mut Method) -> bool {
 
     let mut entries = vec![0u32; method.nins as usize + 1];
     entries[0] = start as u32;
-    for (at, to) in entry_points(&c.ir, &shape) {
+    for (at, to) in entry_points(&c.ir, &c.shape) {
         entries[at] = c.asm.pos as u32;
         c.asm.push_lr();
         c.reload(c.regs.live_in[to]);
@@ -770,9 +808,11 @@ pub unsafe fn compile(m: *mut Method) -> bool {
                 let at = *exits[i][saved as usize].get_or_insert_with(|| {
                     let at = c.asm.pos;
                     let body = c.ir.body[i] as usize;
+                    c.saved.forget();
                     if !saved {
+                        c.saved.clean = c.saved.before[i];
                         c.spill(c.regs.live_in[i]);
-                        c.write_frames(body);
+                        c.write_frames(body, false);
                     }
                     if let Some((plan, _)) = c.ir.plans.get(&i) {
                         c.asm.mov(X, 0, FRAME);

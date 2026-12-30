@@ -237,14 +237,17 @@ pub unsafe fn icfind(site: *mut ICall, k: *mut Class) -> *mut Method {
     // For sites that see many classes: a small table per carrier, before the big one.
     let im = (*site).im;
     let recent = &mut (*context()).recent[(k as usize >> 4 ^ im as usize >> 5) % RECENT];
-    if multi() && (*site).n >= 4 && recent.k == k && recent.im == im { return recent.m; }
+    if recent.k == k && recent.im == im && (*site).n >= 4 {
+        // Others may be reading entries in use: only a program with one thread replaces the last one.
+        if !multi() { (*site).e[3] = ICallEntry { k, m: recent.m }; }
+        return recent.m;
+    }
     let _held = hold();
     let ic = &mut *site;
     if let Some(e) = ic.e.iter().find(|e| e.k == k) { return e.m; }
     let m = lookup(k, im);
     if m.is_null() { return m; }
     *recent = Recent { k, im, m };
-    // Others may be reading entries in use: only a program with one thread replaces the last one.
     if ic.n < 4 || !multi() {
         let e = &mut ic.e[ic.n.min(3) as usize];
         e.m = m;

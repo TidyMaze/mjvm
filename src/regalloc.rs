@@ -75,6 +75,31 @@ pub unsafe fn entry_points(ir: &Ir, shape: &Shape) -> Vec<(usize, usize)> {
     found
 }
 
+/// What the frame already holds, along code without a way in: no need to write it again.
+pub struct Saved {
+    /// Registers whose home is up to date, now and before each instruction.
+    pub clean: Set,
+    pub before: Vec<Set>,
+    /// Bodies whose frame has a header, and the call each of them says it is at.
+    framed: Vec<bool>,
+    calls: Vec<u64>,
+}
+impl Saved {
+    pub fn new(ir: &Ir) -> Saved {
+        Saved { clean: 0, before: vec![0; ir.ins.len() + 1], framed: vec![false; ir.bodies.len()], calls: vec![0; ir.bodies.len()] }
+    }
+    pub fn forget(&mut self) {
+        self.clean = 0;
+        self.framed.fill(false);
+        self.calls.fill(0);
+    }
+    /// Is the header of this body still to be written? Notes it as done if `for_good`.
+    pub fn needs_header(&mut self, body: usize, for_good: bool) -> bool { let needed = !self.framed[body]; self.framed[body] |= for_good; needed }
+    /// Same for the place where a body is stopped. 0 says it is not known any more.
+    pub fn needs_call(&mut self, body: usize, call: u64, for_good: bool) -> bool { let needed = self.calls[body] != call; if for_good { self.calls[body] = call; } needed }
+    pub fn at_call(&mut self, body: usize, call: u64) { self.calls[body] = call; }
+}
+
 /// Where virtual registers live.
 pub struct Registers {
     /// Virtual register -> candidate number, and back.
@@ -179,6 +204,20 @@ impl Registers {
             let hint = same_as[c].filter(|&e| same_kind(e)).and_then(|e| self.color[e]).filter(free);
             self.color[c] = hint.or_else(|| if fp { floating.clone().find(free) } else { general.iter().copied().find(free) });
         }
+    }
+
+    /// Among registers live after a call, those that nothing reads before the next call: they can stay in the frame.
+    pub fn idle_after(&self, ir: &Ir, shape: &Shape, call: usize) -> Set {
+        let mut used = 0;
+        let mut i = ir.next(call);
+        while i < ir.ins.len() && !shape.leader[i] {
+            let op = ir.op(i);
+            ir.for_each_use(i, |v| used |= self.bit(v));
+            if op.within(Op::INVS, Op::INVI).is_some() { return !used; }
+            if op.is_jump() || op.is_switch() || !op.falls_through() || matches!(op, Op::GUARD | Op::GUARDV) { return 0; }
+            i = ir.next(i);
+        }
+        0
     }
 
     /// Writes nothing but a register that is not read afterwards.

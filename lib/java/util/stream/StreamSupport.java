@@ -1,3 +1,3 @@
 package java.util.stream;
-import java.util.*;
-public final class StreamSupport { public static <T> Stream<T> stream(Spliterator<T> s, boolean p) { return Stream.of(Spliterators.iterator(s)); } }
+import java.util.*; import java.util.function.*;
+public final class StreamSupport { private StreamSupport() {} public static <T> Stream<T> stream(Spliterator<T> s, boolean parallel) { return new Stream<T>() { public Iterator<T> iterator() { return Spliterators.iterator(s); } public void pushTo(Predicate<? super T> p) { boolean[] more = { true }; Consumer<T> c = x -> more[0] = p.test(x); while (more[0] && s.tryAdvance(c)); } }; } public static <T> Stream<T> stream(Supplier<? extends Spliterator<T>> s, int c, boolean parallel) { return Pipe.of((Iterable<T>) () -> Spliterators.iterator(s.get())); } }
