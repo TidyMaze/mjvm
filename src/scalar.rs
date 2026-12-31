@@ -145,7 +145,8 @@ impl<'a> Pass<'a> {
         sites.retain(|s| s.len != Some(-1) && s.fields.len() <= MAX_FIELDS);
         if sites.is_empty() || sites.len() > MAX_OBJECTS { return None; }
 
-        // Registers that may hold these objects, or constants used as an index or a length.
+        // Registers that may hold these objects, or that only instructions on them read: an index, a length, the
+        // other side of a comparison. See `keep`.
         let mut tracked = vec![false; ir.fp.len()];
         for s in &sites { match s.boxing { Some(n) => { let b = &ir.boxes[n]; tracked[b.result] = true; tracked[b.value] = true; } None => tracked[ir.ins[s.at].a as usize] = true } }
         loop {
@@ -159,6 +160,7 @@ impl<'a> Pass<'a> {
                     Op::GETF_A if known(x.b) => [Some(x.a), None],
                     Op::ALD_A if known(x.b) => [Some(x.a), Some(x.c)],
                     Op::NEWARR if known(x.a) => [Some(x.b), None],
+                    Op::AJEQ | Op::AJNE if known(x.a) || known(x.b) => [Some(x.a), Some(x.b)],
                     _ if op.within(Op::ALD_B, Op::AST_A).is_some() && known(x.b) => [Some(x.c), None],
                     _ => [None; 2],
                 };
@@ -524,6 +526,10 @@ impl<'a> Pass<'a> {
             Object(k) if has(&self.live[i], p) => Some((self.ir.home[self.vregs[p]], index(*k))),
             _ => None,
         }).collect();
+        // The interpreter also runs the instructions that were removed: what they read must still be there.
+        for (p, k) in s[..self.vregs.len()].iter().enumerate() {
+            if has(&self.live[i], p) && !matches!(k, Object(_)) { saved.push(self.vregs[p]); }
+        }
         // Compiled code is never freed, nor what it points to.
         out.plans.insert(at, (Box::leak(Box::new(Plan { objects, slots })), saved));
     }

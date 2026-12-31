@@ -33,7 +33,20 @@ public class Scalar {
   static float floats(int i) { float[] f = { i, i / 2f }; double[] d = { f[1], -0.0, Double.NaN }; Double box = d[0]; Float g = f[0]; return (float) (f[0] + d[0] + 1 / d[1] + (d[2] != d[2] ? 1 : 0) + box) + g + (i % 3000 == 2999 ? f[i % 2 + 1] : 0); }
 
   static String tried(IntSupplier f) { try { return "" + f.getAsInt(); } catch (RuntimeException e) { return e.getClass().getSimpleName(); } }
+  // Compiled code stops at a static field never read before, halfway through an instruction on a virtual object.
+  static class Rare { static int a = 3, b = 5; static float c = 2.5f; static Object d = "d"; static P e = new P(1, 2); }
+  static int rareElement(int i, boolean rare) { int[] y = {i + 1, rare ? i * Rare.a : i, 7}; return y[1] * 1000 + y[0] + y[2]; }
+  static int rareBytes(int i, float f, boolean rare) { byte[] y = {(byte) (int) (rare ? f * Rare.c : f), 1}; y[1] = (byte) (i + 1); return y[1] * 1000 + y[0]; }
+  static String rareReference(int i, boolean rare) { Object[] y = {"x", rare ? Rare.d : "y", i > 5 ? "z" : "t"}; return "" + y[0] + y[1] + y[2]; }
+  static int rareComparison(P other, int i, boolean rare) { P p = new P(i, 1); int extra = rare ? Rare.b : 0; return (p == other ? 1 : 2) + p.x + extra; }
+  static int rareNested(int i, boolean rare) { P[] y = {new P(i, 2), rare ? Rare.e : new P(3, i)}; return y[0].x * 31 + y[1].x * 7 + y[1].y; }
+  static void rare() {
+    long h = 0; P other = new P(9, 9);
+    for (int i = 0; i < 30000; i++) h = h * 31 + rareElement(i, false) + rareBytes(i, i, false) + rareReference(i, false).length() + rareComparison(other, i, false) + rareNested(i, false);
+    System.out.println(h + " " + rareElement(11, true) + " " + rareBytes(12, 13, true) + " " + rareReference(14, true) + " " + rareComparison(other, 15, true) + " " + rareNested(16, true));
+  }
   public static void main(String[] args) {
+    rare();
     for (int round = 0; round < 3; round++) {
       int r = round; long h = 0; StringBuilder odd = new StringBuilder();
       System.out.println(tried(() -> points(20000, 0)) + " " + tried(() -> points(20000, 3)) + " " + loop(30000) + " " + two(30000) + " " + sum(30000) + " " + nestedLoops(20000));
