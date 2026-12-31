@@ -6,6 +6,8 @@
 
 Written from scratch in Rust. Runs modern Java 21 on x86-64, on ARM64, and in your browser.
 
+**[▶ Try it in your browser](https://tidymaze.github.io/mjvm/)** · **[⬇ Download](https://github.com/TidyMaze/mjvm/releases/latest)**
+
 [![CI](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml/badge.svg)](https://github.com/TidyMaze/mjvm/actions/workflows/ci.yml)
 ![Java 21](https://img.shields.io/badge/Java-21-ff5a36)
 ![Rust](https://img.shields.io/badge/Rust-~9k_lines-dea584)
@@ -31,6 +33,8 @@ Hello!
 - 🔬 **Checked against the real thing.** Hundreds of random Java programs, output compared with HotSpot.
 
 ## 🚀 Quick start
+
+Prebuilt binaries for Linux (x86-64, ARM64) and macOS (ARM64) are on the [releases page](https://github.com/TidyMaze/mjvm/releases/latest). Or build it:
 
 ```bash
 git clone https://github.com/TidyMaze/mjvm && cd mjvm
