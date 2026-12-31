@@ -1,38 +1,38 @@
 import java.util.concurrent.*;
 
-/** Threads : 2 producteurs, 3 ouvriers, une file bornée. */
-public class Usine {
+/** Threads: 2 producers, 3 workers, one bounded queue. */
+public class Factory {
     public static void main(String[] args) throws Exception {
-        BlockingQueue<Integer> file = new ArrayBlockingQueue<>(4);
-        var fini = new CountDownLatch(12);
+        BlockingQueue<Integer> queue = new ArrayBlockingQueue<>(4);
+        var done = new CountDownLatch(12);
 
         for (int p = 0; p < 2; p++) {
             int base = p * 100;
             new Thread(() -> {
                 try {
                     for (int i = 1; i <= 6; i++) {
-                        file.put(base + i);
-                        System.out.println("  + pièce " + (base + i) + "   file " + file);
+                        queue.put(base + i);
+                        System.out.println("  + part " + (base + i) + "   queue " + queue);
                         Thread.sleep(60);
                     }
                 } catch (InterruptedException e) { }
             }).start();
         }
-        for (int o = 1; o <= 3; o++) {
+        for (int w = 1; w <= 3; w++) {
             Thread t = new Thread(() -> {
                 try {
                     while (true) {
-                        int piece = file.take();
+                        int part = queue.take();
                         Thread.sleep(150);
-                        System.out.println(Thread.currentThread().getName() + " a fini " + piece);
-                        fini.countDown();
+                        System.out.println(Thread.currentThread().getName() + " finished " + part);
+                        done.countDown();
                     }
                 } catch (InterruptedException e) { }
-            }, "ouvrier-" + o);
+            }, "worker-" + w);
             t.setDaemon(true);
             t.start();
         }
-        fini.await();
-        System.out.println("Tout est fabriqué.");
+        done.await();
+        System.out.println("All parts are done.");
     }
 }

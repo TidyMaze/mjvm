@@ -47,8 +47,8 @@ out/mjvm -jar app.jar                 # a jar
 An HTTP server, in one file:
 
 ```bash
-mkdir -p out/e && javac -d out/e examples/Serveur.java
-out/mjvm -cp out/e Serveur 8080
+mkdir -p out/e && javac -d out/e examples/Server.java
+out/mjvm -cp out/e Server 8080
 curl localhost:8080/hello
 ```
 

@@ -1,12 +1,12 @@
 package java.util;
 public class HashMap<K, V> extends AbstractMap<K, V> implements Cloneable, java.io.Serializable {
   static class Node<K, V> extends SimpleEntry<K, V> { final int h; Node<K, V> next, bef, aft; Node(int h, K k, V v) { super(k, v); this.h = h; } }
-  Node<K, V>[] t; int n, mod, cap0 = 16; float lf = .75f; Node<K, V> head, tail; // liste chaînée utilisée par LinkedHashMap
+  Node<K, V>[] t; int n, mod, cap0 = 16; float lf = .75f; Node<K, V> head, tail; // linked list, for LinkedHashMap
   public HashMap() {} public HashMap(int c) { int x = 1; while (x < c) x <<= 1; cap0 = x; } public HashMap(int c, float f) { this(c); lf = f; } public HashMap(Map<? extends K, ? extends V> m) { this((int) (m.size() / .75f + 1)); putAll(m); }
   static int hash(Object k) { int h; return k == null ? 0 : (h = k.hashCode()) ^ h >>> 16; }
   Node<K, V> find(Object k) { Node<K, V>[] t = this.t; if (t == null) return null; int h = hash(k); for (Node<K, V> e = t[h & t.length - 1]; e != null; e = e.next) if (e.h == h && (e.k == k || k != null && k.equals(e.k))) return e; return null; }
   public int size() { return n; } public V get(Object k) { Node<K, V> e = find(k); if (e == null) return null; seen(e); return e.v; } public boolean containsKey(Object k) { return find(k) != null; } void seen(Node<K, V> e) {} void linked(Node<K, V> e) {} void unlinked(Node<K, V> e) {} void evict() {}
-  // merge/compute* insèrent en tête de seau, comme le JDK : même ordre d'itération
+  // merge/compute* insert at the head of the bucket, like the JDK: same iteration order
   private void head(K k, V v) { if (t == null) t = new Node[cap0]; else if (n > t.length * lf) resize(); int h = hash(k), i = h & t.length - 1; Node<K, V> e = new Node<>(h, k, v); e.next = t[i]; t[i] = e; mod++; n++; linked(e); evict(); }
   private V upd(Node<K, V> e, K k, V v) { if (v == null) { if (e != null) remove(k); } else if (e != null) { e.v = v; seen(e); } else head(k, v); return v; } private void ck(int m) { if (m != mod) throw new ConcurrentModificationException(); }
   public V computeIfAbsent(K k, java.util.function.Function<? super K, ? extends V> f) { Node<K, V> e = find(k); if (e != null && e.v != null) { seen(e); return e.v; } int m = mod; V v = f.apply(k); ck(m); return v == null ? null : upd(e, k, v); } public V compute(K k, java.util.function.BiFunction<? super K, ? super V, ? extends V> f) { Node<K, V> e = find(k); int m = mod; V v = f.apply(k, e == null ? null : e.v); ck(m); return upd(e, k, v); } public V merge(K k, V x, java.util.function.BiFunction<? super V, ? super V, ? extends V> f) { if (x == null || f == null) throw new NullPointerException(); Node<K, V> e = find(k); int m = mod; V v = e == null || e.v == null ? x : f.apply(e.v, x); ck(m); return upd(e, k, v); }

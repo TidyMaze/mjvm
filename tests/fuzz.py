@@ -1,4 +1,4 @@
-# Génère des programmes Java aléatoires et compare mjvm (JIT et -Xint) à HotSpot. usage : fuzz.py graine nb
+# Generates random Java programs, and compares mjvm (JIT and -Xint) with HotSpot. Usage: fuzz.py seed count
 import random,sys,subprocess,os
 seed,cnt=int(sys.argv[1]),int(sys.argv[2]); random.seed(seed); R=random.random; C=random.choice
 T=['int','long','double','float']
@@ -80,7 +80,7 @@ for i in range(0,cnt,25):
         for n in b:
             if not subprocess.run(['javac','-nowarn','-d','out/f',f'out/f/{n}.java'],env=env,capture_output=True).returncode: good.append(n)
     else: good+=b
-ko=0; web=os.environ.get('WASM')  # WASM=1 : compare aussi out/mjvm.wasm sous node
+ko=0; web=os.environ.get('WASM')  # WASM=1: also compares out/mjvm.wasm under Node.js
 def archive(n):
     import struct,glob
     with open(f'out/f/{n}.bin','wb') as o:
@@ -94,5 +94,5 @@ for n in good:
     if web:
         archive(n); r=subprocess.run(['node','web/node.js',f'out/f/{n}.bin',n],env=dict(env,DEBUG='1'),capture_output=True,text=True,timeout=60)
         if r.stdout!=a or '[jit]' in r.stderr: ko+=1; print('WASM',n,r.stderr[-300:])
-    if not(a==b==c): ko+=1; print('DIFF',n,'jit' if a==c else 'int+jit' if b==c else 'les deux', [x[-150:] for x in (a,b,c)] if ko<4 else '')
-print(f'{len(good)}/{cnt} programmes compilés, {ko} écarts')
+    if not(a==b==c): ko+=1; print('DIFF',n,'jit' if a==c else 'int+jit' if b==c else 'both', [x[-150:] for x in (a,b,c)] if ko<4 else '')
+print(f'{len(good)}/{cnt} programs compiled, {ko} differences')

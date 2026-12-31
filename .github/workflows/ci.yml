@@ -27,7 +27,7 @@ jobs:
         run: MAVEN=https://maven-central.storage-download.googleapis.com/maven2 make test-apps
       # Other programs at each run. The seed is in the log: python3 tests/fuzz.py <seed> 60
       - name: Fuzz against HotSpot
-        run: WASM=1 python3 tests/fuzz.py ${{ github.run_number }} 60 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
+        run: WASM=1 python3 tests/fuzz.py ${{ github.run_number }} 60 | tee fuzz.log && grep -q ', 0 differences' fuzz.log
   # The ARM64 JIT, on a real processor. See also macos.yml.
   arm:
     runs-on: ubuntu-24.04-arm
@@ -43,7 +43,7 @@ jobs:
       - name: Programs using real libraries
         run: MAVEN=https://maven-central.storage-download.googleapis.com/maven2 make test-apps
       - name: Fuzz against HotSpot
-        run: python3 tests/fuzz.py ${{ github.run_number }}000 100 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
+        run: python3 tests/fuzz.py ${{ github.run_number }}000 100 | tee fuzz.log && grep -q ', 0 differences' fuzz.log
       - name: Speed, for information
         run: |
           mkdir -p out/b && javac -d out/b bench/*.java

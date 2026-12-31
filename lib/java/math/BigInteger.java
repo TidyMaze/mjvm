@@ -1,6 +1,6 @@
 package java.math;
 import java.util.*;
-/** Magnitude petit-boutiste en base 2^32. Produit : Karatsuba ; division : algorithme D de Knuth. */
+/** Little-endian magnitude in base 2^32. Product: Karatsuba; division: Knuth's algorithm D. */
 public class BigInteger extends Number implements Comparable<BigInteger> {
   private final int s; private final int[] m; private static final long M = 0xffffffffL; private static final int[] Z = {};
   public static final BigInteger ZERO = new BigInteger(0, Z, 0), ONE = valueOf(1), TWO = valueOf(2), TEN = valueOf(10);
@@ -46,7 +46,7 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   public BigInteger modInverse(BigInteger n) { if (n.s <= 0) throw new ArithmeticException("BigInteger: modulus not positive"); if (n.equals(ONE)) return ZERO; BigInteger a = mod(n), b = n, x = ONE, y = ZERO; while (b.s != 0) { BigInteger[] q = a.divideAndRemainder(b); a = b; b = q[1]; BigInteger t = x.subtract(q[0].multiply(y)); x = y; y = t; } if (!a.equals(ONE)) throw new ArithmeticException("BigInteger not invertible."); return x.mod(n); }
   public BigInteger gcd(BigInteger o) { BigInteger a = abs(), b = o.abs(); while (b.s != 0) { if (a.m.length <= 1 && b.m.length <= 1) { long x = a.longValue(), y = b.longValue(); while (y != 0) { long t = x % y; x = y; y = t; } return valueOf(x); } BigInteger t = a.remainder(b); a = b; b = t; } return a; }
   public BigInteger sqrt() { if (s < 0) throw new ArithmeticException("Negative BigInteger"); if (s == 0) return this; BigInteger x = ONE.shiftLeft((bitLength() + 1) / 2); for (;;) { BigInteger y = x.add(divide(x)).shiftRight(1); if (y.compareTo(x) >= 0) return x; x = y; } }
-  private int w(int i) { if (i >= m.length) return s < 0 ? -1 : 0; if (s >= 0) return m[i]; int k = 0; while (m[k] == 0) k++; return i < k ? 0 : i == k ? -m[i] : ~m[i]; } private static BigInteger of2(int[] a) { boolean g = a[a.length - 1] < 0; if (g) neg(a); return new BigInteger(g ? -1 : 1, a, a.length); } // complément à deux
+  private int w(int i) { if (i >= m.length) return s < 0 ? -1 : 0; if (s >= 0) return m[i]; int k = 0; while (m[k] == 0) k++; return i < k ? 0 : i == k ? -m[i] : ~m[i]; } private static BigInteger of2(int[] a) { boolean g = a[a.length - 1] < 0; if (g) neg(a); return new BigInteger(g ? -1 : 1, a, a.length); } // two's complement
   private interface Op { int f(int a, int b); } private BigInteger bit(BigInteger b, Op f) { int[] r = new int[Math.max(m.length, b.m.length) + 1]; for (int i = 0; i < r.length; i++) r[i] = f.f(w(i), b.w(i)); return of2(r); }
   public BigInteger and(BigInteger b) { return bit(b, (x, y) -> x & y); } public BigInteger or(BigInteger b) { return bit(b, (x, y) -> x | y); } public BigInteger xor(BigInteger b) { return bit(b, (x, y) -> x ^ y); } public BigInteger andNot(BigInteger b) { return bit(b, (x, y) -> x & ~y); } public BigInteger not() { return negate().subtract(ONE); }
   public boolean testBit(int n) { if (n < 0) throw new ArithmeticException("Negative bit address"); return (w(n >> 5) >> (n & 31) & 1) != 0; } public BigInteger setBit(int n) { return or(ONE.shiftLeft(n)); } public BigInteger clearBit(int n) { return andNot(ONE.shiftLeft(n)); } public BigInteger flipBit(int n) { return xor(ONE.shiftLeft(n)); }

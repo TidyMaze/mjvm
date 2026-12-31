@@ -23,7 +23,7 @@ async function mjvm(bytes) {
         const a = ex.vm_alloc(archive.length); new Uint8Array(mem.buffer, a, archive.length).set(archive);
         const n = new TextEncoder().encode(cls + '\0'), c = ex.vm_alloc(n.length); new Uint8Array(mem.buffer, c, n.length).set(n);
         if (ex.vm_start(a, archive.length, c)) return cb.done(1, ex);
-        for (let r; !stop && (r = ex.vm_step(30));) { if (r === -2) { cb.err('interblocage : tous les threads attendent\n'); code = 3; break; } await new Promise(k => setTimeout(k, r > 0 ? Math.min(r, 1000) : 0)); }
+        for (let r; !stop && (r = ex.vm_step(30));) { if (r === -2) { cb.err('deadlock: every thread is waiting\n'); code = 3; break; } await new Promise(k => setTimeout(k, r > 0 ? Math.min(r, 1000) : 0)); }
       } catch (e) { if (e instanceof Exit) code = e.c; else { cb.err('\n' + e + '\n'); code = 1; } }
       cb.done(stop ? 130 : code, ex);
     })();

@@ -40,7 +40,7 @@ public final class String implements Comparable<String>, CharSequence, java.io.S
   public String strip() { return trim(); } public boolean isBlank() { return trim().isEmpty(); }
   public String repeat(int n) { if (n < 0) throw new IllegalArgumentException("count is negative: " + n); StringBuilder b = new StringBuilder(value.length * n); while (n-- > 0) b.append(this); return b.toString(); }
   public String[] split(String re) { return split(re, 0); }
-  public String[] split(String re, int lim) { // séparateur littéral d'un caractère : chemin rapide
+  public String[] split(String re, int lim) { // separator of one literal character: fast path
     char c = 0; if (re.length() == 1 && ".$|()[{^?*+\\".indexOf(c = re.charAt(0)) < 0 || re.length() == 2 && re.charAt(0) == '\\' && !Character.isLetterOrDigit(c = re.charAt(1))) {
       ArrayList<String> l = new ArrayList<>(); int st = 0, i; while ((lim <= 0 || l.size() < lim - 1) && (i = indexOf(c, st)) >= 0) { l.add(substring(st, i)); st = i + 1; } if (st == 0) return new String[] { this }; l.add(substring(st, value.length)); if (lim == 0) while (l.size() > 0 && l.get(l.size() - 1).isEmpty()) l.remove(l.size() - 1); return l.toArray(new String[0]); }
     return java.util.regex.Pattern.compile(re).split(this, lim); }

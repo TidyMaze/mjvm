@@ -24,7 +24,7 @@ jobs:
       - name: Programs using real libraries
         run: MAVEN=https://maven-central.storage-download.googleapis.com/maven2 make test-apps
       - name: Fuzz against HotSpot
-        run: python3 tests/fuzz.py ${{ github.run_number }}000 100 | tee fuzz.log && grep -q ', 0 écarts' fuzz.log
+        run: python3 tests/fuzz.py ${{ github.run_number }}000 100 | tee fuzz.log && grep -q ', 0 differences' fuzz.log
       - name: Speed, for information
         run: |
           mkdir -p out/b && javac -d out/b bench/*.java

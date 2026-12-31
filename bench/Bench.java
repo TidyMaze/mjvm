@@ -15,5 +15,5 @@ public class Bench {
   static int sort() { Random r = new Random(1); int[] a = new int[2000000]; for (int i = 0; i < a.length; i++) a[i] = r.nextInt(); Arrays.sort(a); return a[1000]; }
   static int stream() { return java.util.stream.IntStream.range(0, 3000000).filter(x -> x % 3 == 0).map(x -> x * 2).sum(); }
   interface R { Object run(); } static void t(String n, R r) { long t = System.nanoTime(); Object v = r.run(); System.err.println(String.format("%-10s %6d ms", n, (System.nanoTime() - t) / 1000000)); System.out.println(n + " " + v); }
-  public static void main(String[] a) { t("fib(38)", () -> fib(38)); t("crible", () -> sieve()); t("nbody", () -> nbody()); t("mandelbrot", () -> mandel()); t("matrices", () -> mat()); t("lcg %", () -> lcg()); t("arbres/GC", () -> trees()); t("HashMap", () -> hash()); t("chaines", () -> str()); t("lambdas", () -> virt()); t("tri", () -> sort()); t("streams", () -> stream()); }
+  public static void main(String[] a) { t("fib(38)", () -> fib(38)); t("sieve", () -> sieve()); t("nbody", () -> nbody()); t("mandelbrot", () -> mandel()); t("matrices", () -> mat()); t("lcg %", () -> lcg()); t("trees/GC", () -> trees()); t("HashMap", () -> hash()); t("strings", () -> str()); t("lambdas", () -> virt()); t("sort", () -> sort()); t("streams", () -> stream()); }
 }

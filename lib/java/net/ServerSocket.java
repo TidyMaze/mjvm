@@ -1,6 +1,6 @@
 package java.net;
 import java.io.*;
-/** Non bloquant côté système : l'attente se fait par sommeils courts, les autres threads Java continuent. */
+/** Never blocks in the system: waits with short sleeps, so other Java threads go on. */
 public class ServerSocket implements Closeable { private int fd = -1; private int port; private volatile boolean closed; public ServerSocket() {} public ServerSocket(int p) throws IOException { bind(new InetSocketAddress(p)); } public ServerSocket(int p, int b) throws IOException { this(p); } public ServerSocket(int p, int b, InetAddress a) throws IOException { bind(new InetSocketAddress(a, p)); }
   public void bind(SocketAddress s) throws IOException { InetSocketAddress a = (InetSocketAddress) s; String h = a.getAddress().getHostAddress(); if (!h.equals("0.0.0.0") && !h.startsWith("127.")) throw new BindException("Only 0.0.0.0 and loopback are supported"); fd = FileIO.listen(a.getPort(), h.startsWith("127.")); if (fd < 0) throw new BindException("Address already in use"); port = FileIO.port(fd); } public void bind(SocketAddress s, int b) throws IOException { bind(s); }
   static void pause(int n) { if (n < 20) Thread.yield(); else try { Thread.sleep(n < 200 ? 1 : 5); } catch (InterruptedException e) { Thread.currentThread().interrupt(); Thread.yield(); } }
